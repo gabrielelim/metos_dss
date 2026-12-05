@@ -1,0 +1,147 @@
+from datetime import datetime, timezone
+import pandas as pd
+from werkzeug.security import generate_password_hash, check_password_hash
+from metos.ingestion.storage import get_connection
+
+ROLE_PERMISSIONS = {
+    "technologist": {
+        "label": "Technologists Team",
+        "badge_color": "#0f766e",
+        "can_fill_form": True,
+        "can_admin_system": False,
+    },
+    "forecaster": {
+        "label": "Forecasters Team",
+        "badge_color": "#1d4ed8",
+        "can_fill_form": False,
+        "can_admin_system": False,
+    },
+    "it_admin": {
+        "label": "IT Team (Admin)",
+        "badge_color": "#7c2d12",
+        "can_fill_form": False,
+        "can_admin_system": True,
+    },
+}
+
+DEFAULT_USERS = [
+    ("tech_user", "KMD Instrumentation & AWS Technologist", "Tech@2026", "technologist"),
+    ("forecaster_user", "Central Forecast Office (CFO)", "Forecast@2026", "forecaster"),
+    ("it_user", "KMD IT & GTS Administrator", "Admin@2026", "it_admin"),
+]
+
+
+def init_users_table():
+    """Creates `metos_users` table and seeds default team accounts if empty."""
+    conn, dialect = get_connection()
+    create_sql = """
+        CREATE TABLE IF NOT EXISTS metos_users (
+            username        TEXT PRIMARY KEY,
+            full_name       TEXT NOT NULL,
+            password_hash   TEXT NOT NULL,
+            role            TEXT NOT NULL,
+            is_active       INTEGER DEFAULT 1,
+            created_at      TEXT
+        );
+    """
+    with conn:
+        cur = conn.cursor()
+        cur.execute(create_sql)
+        cur.execute("SELECT COUNT(*) FROM metos_users;")
+        count = cur.fetchone()[0]
+        if count == 0:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            insert_sql = """
+                INSERT INTO metos_users (username, full_name, password_hash, role, is_active, created_at)
+                VALUES (%s, %s, %s, %s, 1, %s);
+            """
+            if dialect == "sqlite":
+                insert_sql = insert_sql.replace("%s", "?")
+            for uname, fname, raw_pw, role in DEFAULT_USERS:
+                cur.execute(insert_sql, (uname, fname, generate_password_hash(raw_pw), role, now_iso))
+    conn.close()
+
+
+def authenticate_user(username: str, password: str) -> dict | None:
+    if not username or not password:
+        return None
+    init_users_table()
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    cur = conn.cursor()
+    cur.execute(
+        f"SELECT username, full_name, password_hash, role, is_active FROM metos_users WHERE username = {ph};",
+        (username.strip().lower(),),
+    )
+    row = cur.fetchone()
+    conn.close()
+
+    if row and row[4] == 1 and check_password_hash(row[2], password):
+        role = row[3]
+        return {
+            "username": row[0],
+            "name": row[1],
+            "role": role,
+            "permissions": ROLE_PERMISSIONS[role],
+        }
+    return None
+
+
+def list_all_users() -> pd.DataFrame:
+    """Returns all registered MetOS users (excluding password hashes)."""
+    init_users_table()
+    conn, _ = get_connection()
+    df = pd.read_sql_query(
+        "SELECT username, full_name, role, is_active, created_at FROM metos_users ORDER BY role, username;",
+        conn,
+    )
+    conn.close()
+    return df
+
+
+def upsert_user(username: str, full_name: str, role: str, password: str | None = None, is_active: int = 1):
+    """Creates a new user or updates an existing user's role/status/password."""
+    init_users_table()
+    uname = username.strip().lower()
+    if not uname or role not in ROLE_PERMISSIONS:
+        raise ValueError("Valid username and role are required.")
+
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with conn:
+        cur = conn.cursor()
+        cur.execute(f"SELECT password_hash FROM metos_users WHERE username = {ph};", (uname,))
+        existing = cur.fetchone()
+
+        if existing:
+            pw_hash = generate_password_hash(password) if (password and password.strip()) else existing[0]
+            sql = f"""
+                UPDATE metos_users
+                SET full_name = {ph}, role = {ph}, password_hash = {ph}, is_active = {ph}
+                WHERE username = {ph};
+            """
+            cur.execute(sql, (full_name.strip() or uname, role, pw_hash, int(is_active), uname))
+        else:
+            if not password or not password.strip():
+                raise ValueError("Password is required when creating a new user.")
+            sql = f"""
+                INSERT INTO metos_users (username, full_name, password_hash, role, is_active, created_at)
+                VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph});
+            """
+            cur.execute(sql, (uname, full_name.strip() or uname, generate_password_hash(password), role, int(is_active), now_iso))
+    conn.close()
+
+
+def delete_user(username: str):
+    """Deletes a user account (protects default 'it_user' from accidental deletion)."""
+    uname = username.strip().lower()
+    if uname == "it_user":
+        raise ValueError("Cannot delete primary 'it_user' administrator account.")
+    init_users_table()
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    with conn:
+        conn.cursor().execute(f"DELETE FROM metos_users WHERE username = {ph};", (uname,))
+    conn.close()
