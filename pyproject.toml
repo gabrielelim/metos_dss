@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metos-dss"
+version = "0.1.0"
+description = "Kenya Meteorological Department Operational Verification & Decision Support System"
+requires-python = ">=3.11"
+dependencies = [
+    "dash>=2.18.0",
+    "plotly>=5.24.0",
+    "pandas>=2.2.0",
+    "numpy>=1.26.0",
+    "xarray>=2024.7.0",
+    "scipy>=1.14.0",
+    "scores>=1.0.0",
+    "pykrige>=1.7.0",
+    "psycopg2-binary>=2.9.9",
+    "pyyaml>=6.0.2",
+    "python-dotenv>=1.0.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
