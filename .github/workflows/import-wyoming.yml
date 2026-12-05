@@ -1,53 +1,70 @@
-name: Dry run surface imports
+name: One-time surface imports
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  dry-run:
+  import:
     strategy:
       fail-fast: false
       matrix:
         source: [metar, wyoming]
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      DB_DSN: ${{ secrets.DB_DSN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: python -m pip install .
-      - name: Fetch IEM METAR without saving
+      - name: Import IEM METAR
         if: matrix.source == 'metar'
         run: |
           python - <<'PY'
-          import csv
-          import io
+          import os
           from datetime import date
-          from import_kenya_metar_synop import fetch_metar_csv
-          text = fetch_metar_csv(["HKNA", "HKNW", "HKNC", "HKRE"], date(2026, 11, 28), date(2026, 12, 4))
-          rows = list(csv.DictReader(io.StringIO(text)))
-          print(f"METAR rows returned: {len(rows)}")
-          print("Stations:", ", ".join(sorted({row.get("station", "") for row in rows})))
-          if not rows:
-              raise SystemExit("No METAR reports returned.")
+          from import_kenya_metar_synop import import_metar
+          from metos.ingestion.storage import get_connection
+          if not os.environ.get("DB_DSN"):
+              raise SystemExit("DB_DSN secret is required.")
+          saved = import_metar(date(2026, 11, 28), date(2026, 12, 4), ["HKNA", "HKNW", "HKNC", "HKRE"])
+          if not saved:
+              raise SystemExit("No IEM METAR reports were saved.")
+          conn, _ = get_connection()
+          try:
+              with conn.cursor() as cursor:
+                  cursor.execute("SELECT COUNT(*) FROM kmd_metar_obs WHERE observation_time_utc >= %s AND observation_time_utc < %s AND icao_code IN (%s, %s, %s, %s)", ("2026-11-28T00:00:00+00:00", "2026-12-05T00:00:00+00:00", "HKNA", "HKNW", "HKNC", "HKRE"))
+                  print(f"IEM METAR database rows in range: {cursor.fetchone()[0]}")
+          finally:
+              conn.close()
           PY
-      - name: Fetch Wyoming surface observations without saving
+      - name: Import Wyoming surface observations
         if: matrix.source == 'wyoming'
         run: |
           python - <<'PY'
+          import os
           from datetime import date, timedelta
-          from unittest.mock import patch
           from metos.ingestion import wyoming_surface
+          from metos.ingestion.storage import get_connection
+          if not os.environ.get("DB_DSN"):
+              raise SystemExit("DB_DSN secret is required.")
           failed = False
-          with patch.object(wyoming_surface, "init_db"), patch.object(wyoming_surface, "save_observation"):
-              for offset in range(7):
-                  day = date(2026, 11, 28) + timedelta(days=offset)
-                  try:
-                      wyoming_surface.fetch_wyoming_surface_day(day.isoformat(), strict=True)
-                  except RuntimeError as exc:
-                      print(f"{day}: {exc}", flush=True)
-                      failed = True
+          for offset in range(7):
+              day = date(2026, 11, 28) + timedelta(days=offset)
+              try:
+                  wyoming_surface.fetch_wyoming_surface_day(day.isoformat(), strict=True)
+              except RuntimeError as exc:
+                  print(f"{day}: {exc}", flush=True)
+                  failed = True
+          conn, _ = get_connection()
+          try:
+              with conn.cursor() as cursor:
+                  cursor.execute("SELECT COUNT(*) FROM kmd_meteogram_obs WHERE obs_date >= %s AND obs_date <= %s", ("2026-11-28", "2026-12-04"))
+                  print(f"Surface database rows in range: {cursor.fetchone()[0]}", flush=True)
+          finally:
+              conn.close()
           if failed:
               raise SystemExit("One or more days failed.")
           PY
