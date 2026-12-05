@@ -119,19 +119,23 @@ there are not yet versioned database migrations or a separate station catalogue.
 
 ## 9. Current Worktree Gaps
 
-- The dashboard and its dependencies are currently uncommitted worktree
-   changes. The module imports successfully, but the launch configuration has
-   not yet been verified through a browser session.
+- The updated dashboard and Gunicorn dependency are uncommitted worktree
+   changes. The dashboard imports and serves locally on port 8050; full browser
+   workflow validation is still outstanding.
 - The dashboard trusts role permissions returned in browser-side
    `dcc.Store` data for write and user-administration checks. Treat this as a
    prototype only; authorization must be based on server-validated identity and
    permissions before deployment.
 - Default account passwords are defined in `src/metos/auth/rbac.py` and seeded
    into the database. Replace them before any shared deployment.
-- `data/metos_form737.db` is a local, untracked database. The current
-  `.gitignore` does not exclude `data/`; keep operational data out of commits.
-- IT user-management controls are present in the dashboard, but need security
-   review and tests before deployment.
+- `data/metos_form737.db` is local and untracked. `.gitignore` excludes SQLite
+   databases and their journal files under `data/`; continue to keep operational
+   data out of commits.
+- User-management helpers exist in the auth module but are not surfaced in the
+   current dashboard.
+- Hydromet rainfall values and monthly climate series are illustrative
+   placeholders, not measured or verified products. Flight categories are a
+   simplified weather-code heuristic, not official aviation minima assessments.
 - The METAR parser is a lightweight pattern-based parser, not a complete METAR
   specification implementation. Validate it against representative bulletins
   before operational use.

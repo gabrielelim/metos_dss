@@ -9,6 +9,7 @@ description = "Kenya Meteorological Department Operational Verification & Decisi
 requires-python = ">=3.11"
 dependencies = [
     "dash>=2.18.0",
+    "gunicorn>=23.0.0",
     "plotly>=5.24.0",
     "pandas>=2.2.0",
     "numpy>=1.26.0",

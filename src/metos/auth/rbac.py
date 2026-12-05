@@ -1,6 +1,8 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 import pandas as pd
-from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
+
 from metos.ingestion.storage import get_connection
 
 ROLE_PERMISSIONS = {
@@ -50,7 +52,7 @@ def init_users_table():
         cur.execute("SELECT COUNT(*) FROM metos_users;")
         count = cur.fetchone()[0]
         if count == 0:
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_iso = datetime.now(UTC).isoformat()
             insert_sql = """
                 INSERT INTO metos_users (username, full_name, password_hash, role, is_active, created_at)
                 VALUES (%s, %s, %s, %s, 1, %s);
@@ -58,7 +60,9 @@ def init_users_table():
             if dialect == "sqlite":
                 insert_sql = insert_sql.replace("%s", "?")
             for uname, fname, raw_pw, role in DEFAULT_USERS:
-                cur.execute(insert_sql, (uname, fname, generate_password_hash(raw_pw), role, now_iso))
+                cur.execute(
+                    insert_sql, (uname, fname, generate_password_hash(raw_pw), role, now_iso)
+                )
     conn.close()
 
 
@@ -87,6 +91,59 @@ def authenticate_user(username: str, password: str) -> dict | None:
     return None
 
 
+def register_user(
+    username: str | None,
+    full_name: str | None,
+    password: str | None,
+    role: str | None,
+) -> tuple[bool, str]:
+    """Register a public technologist account without granting elevated roles."""
+    normalized_username = (username or "").strip().lower()
+    normalized_name = (full_name or "").strip()
+    raw_password = password or ""
+
+    if not normalized_username or not normalized_name or not raw_password:
+        return False, "Name, username, and password are required."
+    if len(normalized_username) > 64:
+        return False, "Username must be 64 characters or fewer."
+    if len(raw_password) < 12:
+        return False, "Password must be at least 12 characters."
+    if role != "technologist":
+        return False, "Self-registration is limited to the Technologist role."
+
+    init_users_table()
+    conn, dialect = get_connection()
+    placeholder = "%s" if dialect == "postgres" else "?"
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"SELECT 1 FROM metos_users WHERE username = {placeholder};",
+            (normalized_username,),
+        )
+        if cursor.fetchone():
+            return False, "That username is already registered."
+
+        insert_sql = f"""
+            INSERT INTO metos_users (username, full_name, password_hash, role, is_active, created_at)
+            VALUES ({placeholder}, {placeholder}, {placeholder}, {placeholder}, 1, {placeholder});
+        """
+        with conn:
+            cursor.execute(
+                insert_sql,
+                (
+                    normalized_username,
+                    normalized_name,
+                    generate_password_hash(raw_password),
+                    "technologist",
+                    datetime.now(UTC).isoformat(),
+                ),
+            )
+    finally:
+        conn.close()
+
+    return True, "Technologist account created. You can now sign in."
+
+
 def list_all_users() -> pd.DataFrame:
     """Returns all registered MetOS users (excluding password hashes)."""
     init_users_table()
@@ -99,7 +156,9 @@ def list_all_users() -> pd.DataFrame:
     return df
 
 
-def upsert_user(username: str, full_name: str, role: str, password: str | None = None, is_active: int = 1):
+def upsert_user(
+    username: str, full_name: str, role: str, password: str | None = None, is_active: int = 1
+):
     """Creates a new user or updates an existing user's role/status/password."""
     init_users_table()
     uname = username.strip().lower()
@@ -108,7 +167,7 @@ def upsert_user(username: str, full_name: str, role: str, password: str | None =
 
     conn, dialect = get_connection()
     ph = "%s" if dialect == "postgres" else "?"
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = datetime.now(UTC).isoformat()
 
     with conn:
         cur = conn.cursor()
@@ -116,7 +175,9 @@ def upsert_user(username: str, full_name: str, role: str, password: str | None =
         existing = cur.fetchone()
 
         if existing:
-            pw_hash = generate_password_hash(password) if (password and password.strip()) else existing[0]
+            pw_hash = (
+                generate_password_hash(password) if (password and password.strip()) else existing[0]
+            )
             sql = f"""
                 UPDATE metos_users
                 SET full_name = {ph}, role = {ph}, password_hash = {ph}, is_active = {ph}
@@ -130,7 +191,17 @@ def upsert_user(username: str, full_name: str, role: str, password: str | None =
                 INSERT INTO metos_users (username, full_name, password_hash, role, is_active, created_at)
                 VALUES ({ph}, {ph}, {ph}, {ph}, {ph}, {ph});
             """
-            cur.execute(sql, (uname, full_name.strip() or uname, generate_password_hash(password), role, int(is_active), now_iso))
+            cur.execute(
+                sql,
+                (
+                    uname,
+                    full_name.strip() or uname,
+                    generate_password_hash(password),
+                    role,
+                    int(is_active),
+                    now_iso,
+                ),
+            )
     conn.close()
 
 
