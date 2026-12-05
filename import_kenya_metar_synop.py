@@ -80,14 +80,18 @@ def init_tables():
 
 
 def fetch_metar_csv(stations: list[str], start: date, end: date) -> str:
+    end_exclusive = end + timedelta(days=1)
     params = {
-        "station": ",".join(stations),
-        "network": "KE_ASOS",
+        "station": stations,
+        "network": "KE__ASOS",
         "year1": str(start.year), "month1": str(start.month), "day1": str(start.day),
-        "year2": str(end.year), "month2": str(end.month), "day2": str(end.day),
+        "year2": str(end_exclusive.year), "month2": str(end_exclusive.month),
+        "day2": str(end_exclusive.day),
         "data": "all", "format": "onlycomma", "tz": "UTC", "latlon": "no",
     }
-    url = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?" + urllib.parse.urlencode(params)
+    url = "https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?" + urllib.parse.urlencode(
+        params, doseq=True
+    )
     request = urllib.request.Request(url, headers={"User-Agent": "MetOS-KMD-DSS/1.0"})
     with urllib.request.urlopen(request, timeout=60) as response:
         return response.read().decode("utf-8", errors="replace")
@@ -262,6 +266,7 @@ def main():
     metar.add_argument("--start", required=True, type=date.fromisoformat)
     metar.add_argument("--end", required=True, type=date.fromisoformat)
     metar.add_argument("--stations", default="HKNA,HKNW,HKNC,HKRE")
+    metar.add_argument("--require-data", action="store_true", help="Fail if no reports are saved")
 
     synop = subparsers.add_parser("synop", help="Import raw WMO SYNOP reports")
     synop.add_argument("--file", required=True, help="Text file containing one SYNOP report per line")
@@ -273,7 +278,9 @@ def main():
         if args.end < args.start:
             parser.error("--end must be on or after --start")
         stations = [value.strip().upper() for value in args.stations.split(",") if value.strip()]
-        import_metar(args.start, args.end, stations)
+        saved = import_metar(args.start, args.end, stations)
+        if args.require_data and not saved:
+            parser.exit(1, "No METAR reports were saved.\n")
     else:
         with open(args.file, "r", encoding="utf-8") as handle:
             import_synop(handle.read(), args.wmo, args.icao)
