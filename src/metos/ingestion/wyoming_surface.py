@@ -79,12 +79,15 @@ def decode_fm12_synop_line(raw_line: str, obs_date: str, icao: str) -> dict | No
     }
 
 
-def fetch_wyoming_surface_day(obs_date: str, stations: list[str] | None = None) -> int:
+def fetch_wyoming_surface_day(
+    obs_date: str, stations: list[str] | None = None, *, strict: bool = False
+) -> int:
     init_db()
     dt = datetime.strptime(obs_date, "%Y-%m-%d")
     date_compact = dt.strftime("%Y%m%d")
     target_icaos = stations or list(FORM_737_STATION_MAP.keys())
     saved = 0
+    synop_saved = 0
 
     for icao in target_icaos:
         wmo_id = FORM_737_STATION_MAP.get(icao)
@@ -105,7 +108,10 @@ def fetch_wyoming_surface_day(obs_date: str, stations: list[str] | None = None) 
                         if rec:
                             save_observation(rec)
                             saved += 1
+                            synop_saved += 1
             except Exception as exc:
+                if strict:
+                    raise RuntimeError(f"SYNOP fetch/import failed for {icao} ({wmo_id})") from exc
                 print(f"[SYNOP] {icao} ({wmo_id}) skipped: {exc}")
 
         metar_url = (
@@ -124,8 +130,14 @@ def fetch_wyoming_surface_day(obs_date: str, stations: list[str] | None = None) 
                     save_observation(rec)
                     saved += 1
         except Exception as exc:
+            if strict:
+                raise RuntimeError(f"METAR fetch/import failed for {icao}") from exc
             print(f"[METAR] {icao} skipped: {exc}")
 
         time.sleep(0.2)
 
+    print(f"Wyoming surface import for {obs_date}: {synop_saved} SYNOP and "
+          f"{saved - synop_saved} METAR reports saved.")
+    if strict and not synop_saved:
+        raise RuntimeError(f"No Wyoming SYNOP reports saved for {obs_date}.")
     return saved
