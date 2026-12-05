@@ -25,7 +25,7 @@ jobs:
           import io
           from datetime import date
           from import_kenya_metar_synop import fetch_metar_csv
-          text = fetch_metar_csv(["HKNA", "HKNW", "HKNC", "HKRE"], date(2026, 12, 5), date(2026, 12, 5))
+          text = fetch_metar_csv(["HKNA", "HKNW", "HKNC", "HKRE"], date(2026, 11, 28), date(2026, 12, 4))
           rows = list(csv.DictReader(io.StringIO(text)))
           print(f"METAR rows returned: {len(rows)}")
           print("Stations:", ", ".join(sorted({row.get("station", "") for row in rows})))
@@ -36,9 +36,18 @@ jobs:
         if: matrix.source == 'wyoming'
         run: |
           python - <<'PY'
+          from datetime import date, timedelta
           from unittest.mock import patch
           from metos.ingestion import wyoming_surface
+          failed = False
           with patch.object(wyoming_surface, "init_db"), patch.object(wyoming_surface, "save_observation"):
-              count = wyoming_surface.fetch_wyoming_surface_day("2026-12-05", strict=True)
-          print(f"Observations that would be saved: {count}")
+              for offset in range(7):
+                  day = date(2026, 11, 28) + timedelta(days=offset)
+                  try:
+                      wyoming_surface.fetch_wyoming_surface_day(day.isoformat(), strict=True)
+                  except RuntimeError as exc:
+                      print(f"{day}: {exc}", flush=True)
+                      failed = True
+          if failed:
+              raise SystemExit("One or more days failed.")
           PY
