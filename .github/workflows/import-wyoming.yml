@@ -1,0 +1,75 @@
+name: Import Wyoming upper-air soundings
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "Start date (YYYY-MM-DD); leave both dates blank for the latest three completed days"
+        required: false
+        type: string
+      end:
+        description: "End date (YYYY-MM-DD); leave both dates blank for the latest three completed days"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wyoming-upper-air-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DB_DSN: ${{ secrets.DB_DSN }}
+      START_DATE: ${{ inputs.start }}
+      END_DATE: ${{ inputs.end }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project
+        run: python -m pip install .
+
+      - name: Import soundings
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$DB_DSN" ]]; then
+            echo "::error::Configure the DB_DSN Actions secret with a persistent PostgreSQL connection."
+            exit 1
+          fi
+
+          if [[ -z "$START_DATE" && -z "$END_DATE" ]]; then
+            start_date="$(date -u -d '3 days ago' +%F)"
+            end_date="$(date -u -d 'yesterday' +%F)"
+          elif [[ -z "$START_DATE" || -z "$END_DATE" ]]; then
+            echo "::error::Provide both start and end dates, or leave both blank."
+            exit 1
+          else
+            start_date="$START_DATE"
+            end_date="$END_DATE"
+          fi
+
+          python -c "from metos.ingestion.storage import get_connection; conn, _ = get_connection(); conn.close()"
+
+          python import_wyoming_kenya.py \
+            --start "$start_date" \
+            --end "$end_date" \
+            --hours 00,12
