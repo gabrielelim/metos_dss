@@ -18,6 +18,12 @@ ROLE_PERMISSIONS = {
         "can_fill_form": False,
         "can_admin_system": False,
     },
+    "meteorologist": {
+        "label": "Meteorologists Team",
+        "badge_color": "#7c3aed",
+        "can_fill_form": False,
+        "can_admin_system": False,
+    },
     "it_admin": {
         "label": "IT Team (Admin)",
         "badge_color": "#7c2d12",
@@ -80,7 +86,7 @@ def authenticate_user(username: str, password: str) -> dict | None:
     row = cur.fetchone()
     conn.close()
 
-    if row and row[4] == 1 and check_password_hash(row[2], password):
+    if row and row[4] == 1 and row[3] in ROLE_PERMISSIONS and check_password_hash(row[2], password):
         role = row[3]
         return {
             "username": row[0],
@@ -97,7 +103,7 @@ def register_user(
     password: str | None,
     role: str | None,
 ) -> tuple[bool, str]:
-    """Register a public technologist account without granting elevated roles."""
+    """Register a technologist or read-only meteorologist account."""
     normalized_username = (username or "").strip().lower()
     normalized_name = (full_name or "").strip()
     raw_password = password or ""
@@ -108,8 +114,8 @@ def register_user(
         return False, "Username must be 64 characters or fewer."
     if len(raw_password) < 12:
         return False, "Password must be at least 12 characters."
-    if role != "technologist":
-        return False, "Self-registration is limited to the Technologist role."
+    if role not in {"technologist", "meteorologist"}:
+        return False, "Self-registration is limited to Technologist or Meteorologist roles."
 
     init_users_table()
     conn, dialect = get_connection()
@@ -134,14 +140,14 @@ def register_user(
                     normalized_username,
                     normalized_name,
                     generate_password_hash(raw_password),
-                    "technologist",
+                    role,
                     datetime.now(UTC).isoformat(),
                 ),
             )
     finally:
         conn.close()
 
-    return True, "Technologist account created. You can now sign in."
+    return True, f"{ROLE_PERMISSIONS[role]['label']} account created. You can now sign in."
 
 
 def list_all_users() -> pd.DataFrame:
