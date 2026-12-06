@@ -117,7 +117,7 @@ def decode_bufr(data):
 
 def save_records(records):
     if not records:
-        return
+        return 0
     conn, dialect = get_connection()
     try:
         placeholder = "%s" if dialect == "postgres" else "?"
@@ -150,6 +150,7 @@ def save_records(records):
                 """,
                 records,
             )
+            return cursor.rowcount
     finally:
         conn.close()
 
@@ -220,9 +221,10 @@ def run(broker, cache_host, client_id, duration_seconds=None):
                 url = None
             if url:
                 records = decode_bufr(download(url))
-                save_records(records)
+                saved = save_records(records)
                 if records:
-                    LOG.info("Saved %d SYNOP observations", len(records))
+                    LOG.info("Received %d station observations; saved %d (existing technologist reports are preserved)",
+                             len(records), saved)
             if message.qos:
                 result = client.ack(message.mid, message.qos)
                 if result != mqtt.MQTT_ERR_SUCCESS:

@@ -52,10 +52,11 @@ class SynopDecoderTests(unittest.TestCase):
                  patch("metos.ingestion.wis2_synop.get_connection", side_effect=connect):
                 self.assertTrue(SynopRepository().save(report))
                 self.assertFalse(SynopRepository().save(report))
-                save_records([(
+                saved = save_records([(
                     report.wmo_station_id, report.icao_code, report.observation_time_utc,
                     99, None, None, None, None, None, None, None, None, None, "WIS2 BUFR",
                 )])
+                self.assertEqual(saved, 0)
                 with sqlite3.connect(path) as conn:
                     row = conn.execute(
                         "SELECT temperature_c, raw_synop, source FROM kmd_synop_obs"
