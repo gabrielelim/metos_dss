@@ -146,6 +146,7 @@ def save_records(records):
                     precipitation_mm=COALESCE(EXCLUDED.precipitation_mm, kmd_synop_obs.precipitation_mm),
                     raw_synop=COALESCE(EXCLUDED.raw_synop, kmd_synop_obs.raw_synop),
                     source=EXCLUDED.source
+                WHERE kmd_synop_obs.source <> 'Technologist SYNOP'
                 """,
                 records,
             )

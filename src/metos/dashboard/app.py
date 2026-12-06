@@ -11,7 +11,9 @@ from plotly.subplots import make_subplots
 from metos.auth.rbac import authenticate_user, register_user
 from metos.dashboard.observations import prepare_observations
 from metos.ingestion.stations import FORM_737_STATIONS
+from metos.ingestion.synop_decoder import SynopDecoder
 from metos.ingestion.storage import (
+    SynopRepository,
     fetch_date_observations,
     fetch_metar_observations,
     fetch_synop_observations,
@@ -388,6 +390,29 @@ def build_technologist_entry_panel(session: dict, selected_station="HKNA"):
                                     "padding": "7px 14px",
                                 },
                             ),
+                        ],
+                    ),
+                    dcc.Tab(
+                        label="Decode SYNOP",
+                        value="tab-synop",
+                        children=[
+                            dcc.Store(id="synop-preview-store"),
+                            dcc.Textarea(
+                                id="raw-synop-input",
+                                placeholder="Paste one land SYNOP: AAXX YYGGiw IIiii ...",
+                                style={"width": "100%", "height": "90px", "fontFamily": "monospace"},
+                            ),
+                            html.Div(
+                                "Select the report's UTC date above. Review decoded values before saving.",
+                                style={"fontSize": "12px", "marginTop": "6px"},
+                            ),
+                            html.Button("Decode and preview", id="preview-synop-btn", n_clicks=0),
+                            html.Button(
+                                "Save SYNOP", id="save-synop-btn", n_clicks=0,
+                                style={"marginLeft": "8px"},
+                            ),
+                            html.Div(id="synop-preview", style={"marginTop": "10px"}),
+                            html.Div(id="synop-status", style={"marginTop": "8px", "fontSize": "12px"}),
                         ],
                     ),
                 ],
@@ -1346,6 +1371,54 @@ def handle_data_entry(
     else:
         return dash.no_update, ""
     return (sync_count or 0) + 1, message
+
+
+@app.callback(
+    Output("synop-preview", "children"),
+    Output("synop-preview-store", "data"),
+    Output("synop-status", "children"),
+    Output("db-sync-trigger", "data", allow_duplicate=True),
+    Input("preview-synop-btn", "n_clicks"),
+    Input("save-synop-btn", "n_clicks"),
+    State("raw-synop-input", "value"),
+    State("date-picker", "date"),
+    State("tech-session-store", "data"),
+    State("synop-preview-store", "data"),
+    State("db-sync-trigger", "data"),
+    prevent_initial_call=True,
+)
+def handle_synop_entry(_preview, _save, raw, selected_date, session, preview, sync_count):
+    if not session or session.get("role") != "technologist":
+        return None, None, "Sign in as Technologist to save observations.", dash.no_update
+    if ctx.triggered_id == "save-synop-btn" and (
+        not preview or preview != {"raw": raw, "date": selected_date}
+    ):
+        return None, None, "Decode the current report and date before saving.", dash.no_update
+    try:
+        report = SynopDecoder().decode(raw, selected_date)
+    except ValueError as exc:
+        return None, None, str(exc), dash.no_update
+
+    def show(value, unit=""):
+        return f"{value:g}{unit}" if value is not None else "not reported"
+
+    details = html.Div([
+        html.Strong(f"{report.icao_code} ({report.wmo_station_id}) · {report.observation_time_utc}"),
+        html.Div(f"Temperature: {show(report.temperature_c, ' °C')} · Dewpoint: {show(report.dewpoint_c, ' °C')}"),
+        html.Div(f"Wind: {show(report.wind_direction_deg, '°')} / {show(report.wind_speed_kt, ' kt')}"),
+        html.Div(f"Station pressure: {show(report.pressure_hpa, ' hPa')} · "
+                 f"Sea-level pressure: {show(report.sea_level_pressure_hpa, ' hPa')}"),
+        html.Div(f"Cloud: {report.cloud_amount or 'not reported'} · "
+                 f"Weather code: {report.present_weather or 'not reported'}"),
+    ])
+    current = {"raw": raw, "date": selected_date}
+    if ctx.triggered_id == "preview-synop-btn" and _preview:
+        return details, current, "Review the decoded values before saving.", dash.no_update
+    if ctx.triggered_id == "save-synop-btn" and _save:
+        if not SynopRepository().save(report):
+            return details, current, "A SYNOP report already exists for this station and time; nothing was replaced.", dash.no_update
+        return details, current, "SYNOP observation saved.", (sync_count or 0) + 1
+    return dash.no_update, dash.no_update, dash.no_update, dash.no_update
 
 
 @app.callback(

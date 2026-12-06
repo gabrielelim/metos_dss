@@ -26,6 +26,10 @@ def prepare_observations(source, imported, manual, stations):
                 imported["wmo_station_id"].map(station_ids),
             )
         imported["display_source"] = "Imported SYNOP"
+        if "source" in imported.columns:
+            imported.loc[imported["source"] == "Technologist SYNOP", "display_source"] = (
+                "Technologist SYNOP"
+            )
         imported["pressure_kind"] = "Station pressure"
         imported["raw_report"] = imported.get("raw_synop")
         manual = manual.rename(columns={

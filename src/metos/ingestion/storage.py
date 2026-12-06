@@ -201,6 +201,36 @@ def save_metar_observations(records, *, overwrite=True):
         conn.close()
 
 
+class SynopRepository:
+    """Persist reviewed SYNOP reports without replacing existing observations."""
+
+    def save(self, report):
+        conn, dialect = get_connection()
+        ph = "%s" if dialect == "postgres" else "?"
+        try:
+            with conn:
+                cursor = conn.cursor()
+                cursor.execute(SYNOP_TABLE_SQL)
+                cursor.execute(f"""
+                    INSERT INTO kmd_synop_obs (
+                        wmo_station_id, icao_code, observation_time_utc,
+                        temperature_c, dewpoint_c, wind_direction_deg, wind_speed_kt,
+                        pressure_hpa, sea_level_pressure_hpa, cloud_amount,
+                        present_weather, raw_synop, source
+                    ) VALUES ({','.join([ph] * 13)})
+                    ON CONFLICT (wmo_station_id, observation_time_utc) DO NOTHING
+                """, (
+                    report.wmo_station_id, report.icao_code, report.observation_time_utc,
+                    report.temperature_c, report.dewpoint_c, report.wind_direction_deg,
+                    report.wind_speed_kt, report.pressure_hpa, report.sea_level_pressure_hpa,
+                    report.cloud_amount, report.present_weather, report.raw_synop,
+                    "Technologist SYNOP",
+                ))
+                return cursor.rowcount == 1
+        finally:
+            conn.close()
+
+
 def _table_exists(conn, dialect, table):
     cursor = conn.cursor()
     if dialect == "postgres":

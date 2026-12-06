@@ -23,6 +23,7 @@ dependencies = [
     "siphon>=0.10.0",
     "eccodes>=2.38.0",
     "paho-mqtt>=2.1.0,<3",
+    "pymetdecoder>=0.2.2,<0.3",
 ]
 
 [tool.setuptools.packages.find]
