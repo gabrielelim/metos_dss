@@ -21,13 +21,18 @@ class FetchMetarObservationsTests(unittest.TestCase):
                 pressure_hpa REAL,
                 visibility_km REAL,
                 cloud_amount TEXT,
-                present_weather TEXT
+                present_weather TEXT,
+                source TEXT DEFAULT 'IEM ASOS/METAR'
             )
             """
         )
         conn.executemany(
             """
-            INSERT INTO kmd_metar_obs VALUES
+            INSERT INTO kmd_metar_obs (
+                icao_code, observation_time_utc, raw_metar, temperature_c, dewpoint_c,
+                wind_direction_deg, wind_speed_kt, pressure_hpa, visibility_km,
+                cloud_amount, present_weather
+            ) VALUES
                 (?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
             """,
             [
