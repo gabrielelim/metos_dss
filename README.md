@@ -36,7 +36,7 @@ can appear.
 ## Importing WIS2 SYNOP observations
 
 The WIS2 subscriber listens to the public NOAA/Met Office Global Cache and
-imports BUFR observations for the dashboard's Kenya stations into
+imports BUFR observations for the dashboard's Kenya and Tanzania stations into
 `kmd_synop_obs`. It uses the dashboard's existing WMO station numbers and
 standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
 stations are not imported. Available reports depend on what providers publish.

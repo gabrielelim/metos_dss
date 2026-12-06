@@ -10,7 +10,7 @@ import eccodes
 from metos.ingestion import wis2_synop
 
 
-def bufr_fixture(compressed):
+def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
     handle = eccodes.codes_bufr_new_from_samples("BUFR4")
     try:
         eccodes.codes_set(handle, "numberOfSubsets", 3)
@@ -21,7 +21,7 @@ def bufr_fixture(compressed):
         )
         values = {
             "blockNumber": [63, 63, 60],
-            "stationNumber": [740, 741, 351],
+            "stationNumber": list(station_numbers),
             "year": [2026, 2026, 2026],
             "month": [12, 12, 12],
             "day": [6, 6, 6],
@@ -47,6 +47,10 @@ def bufr_fixture(compressed):
 
 
 class Wis2SynopTests(unittest.TestCase):
+    def test_dashboard_tanzania_station_is_imported(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False, (791, 741, 351)))
+        self.assertEqual(records[0][:3], ("63791", "HTKJ", "2026-12-06T12:00:00+00:00"))
+
     def test_multi_subset_compressed_and_uncompressed(self):
         for compressed in (False, True):
             with self.subTest(compressed=compressed):
