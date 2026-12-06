@@ -16,6 +16,8 @@ jobs:
   import:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      DB_DSN: ${{ secrets.DB_DSN }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -23,14 +25,22 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
           cache: pip
           cache-dependency-path: pyproject.toml
 
       - name: Install project
-        run: python -m pip install '.[pywis]'
+        run: python -m pip install .
 
-      - name: Dry-run separate pywis listener
+      - name: Listen for SYNOP observations
         shell: bash
         run: |
-          python -m metos.ingestion.pywis_synop --config wis2_synop.yml --duration-seconds 120 --dry-run
+          set -euo pipefail
+          if [[ -z "$DB_DSN" ]]; then
+            echo "::error::Configure the DB_DSN Actions secret with an externally reachable PostgreSQL connection."
+            exit 1
+          fi
+          python -c "from metos.ingestion.storage import get_connection; conn, _ = get_connection(); conn.close()"
+          python -m metos.ingestion.wis2_synop \
+            --client-id "metos-wis2-${GITHUB_REPOSITORY_ID}" \
+            --duration-seconds 300
