@@ -36,7 +36,7 @@ can appear.
 ## Importing WIS2 SYNOP observations
 
 The WIS2 subscriber listens to the public NOAA/Met Office Global Cache and
-imports BUFR observations for the dashboard's Kenya stations into
+imports BUFR observations for the dashboard's Kenya and Tanzania stations into
 `kmd_synop_obs`. It uses the dashboard's existing WMO station numbers and
 standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
 stations are not imported. Available reports depend on what providers publish.
@@ -79,6 +79,27 @@ HTTPS cache. Only canonical or update BUFR links on the specified cache host are
 and redirects are rejected. BUFR data are stored as decoded observations:
 `raw_synop` and precipitation are left empty because the feed is not raw FM-12
 text and precipitation reporting periods vary.
+
+### Optional pywis-pubsub listener
+
+The separate listener uses `wis2_synop.yml` and the WMO `pywis-pubsub` client.
+It requires Python 3.12 or newer. It does not replace the scheduled importer.
+Install and try it without writing files or database records:
+
+```sh
+python -m pip install '.[pywis]'
+python -m metos.ingestion.pywis_synop --config wis2_synop.yml --duration-seconds 180 --dry-run
+```
+
+Omit `--dry-run` to save decoded reports to the dashboard database and matching
+BUFR files to `wis2_downloads/`. Set `DB_DSN` to the dashboard database; without
+it, the listener uses a local SQLite database. The config subscribes globally
+and filters by decoded station identifier, including reports without a WIGOS
+identifier in the notification. It never replaces technologist SYNOP entries.
+The listener is live-only, uses a clean MQTT session and can miss reports while
+offline. The default cache host is trusted explicitly; other hosts and redirects
+are rejected. Stored BUFR files consume disk space and must be managed by the
+operator. No additional long-running service is started automatically.
 
 ## Scheduled Wyoming upper-air imports
 

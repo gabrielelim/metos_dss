@@ -23,7 +23,6 @@ DEFAULT_CACHE_HOST = "wis2globalcache.s3.amazonaws.com"
 STATIONS = {
     f"63{station['wmo'].zfill(3)}": station["icao"]
     for station in FORM_737_STATIONS
-    if station["icao"].startswith("HK")
 }
 
 
