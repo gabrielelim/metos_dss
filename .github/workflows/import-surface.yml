@@ -1,0 +1,85 @@
+name: Import METAR and Wyoming surface observations
+
+on:
+  schedule:
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "UTC date (YYYY-MM-DD); leave blank for the previous three completed days"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: surface-observation-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [metar, wyoming-surface]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      DB_DSN: ${{ secrets.DB_DSN }}
+      OBS_DATE: ${{ inputs.date }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project
+        run: python -m pip install .
+
+      - name: Prepare import dates and database
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$DB_DSN" ]]; then
+            echo "::error::Configure the DB_DSN Actions secret with a persistent PostgreSQL connection."
+            exit 1
+          fi
+          if [[ -n "$OBS_DATE" ]]; then
+            python -c 'from datetime import date; import os; value = os.environ["OBS_DATE"]; assert date.fromisoformat(value).isoformat() == value, "Use YYYY-MM-DD"'
+            start_date="$OBS_DATE"
+            end_date="$OBS_DATE"
+          else
+            start_date="$(date -u -d '3 days ago' +%F)"
+            end_date="$(date -u -d 'yesterday' +%F)"
+          fi
+          echo "START_DATE=$start_date" >> "$GITHUB_ENV"
+          echo "END_DATE=$end_date" >> "$GITHUB_ENV"
+          python -c "from metos.ingestion.storage import get_connection; conn, _ = get_connection(); conn.close()"
+
+      - name: Import IEM METAR
+        if: matrix.source == 'metar'
+        run: python import_kenya_metar_synop.py metar --start "$START_DATE" --end "$END_DATE" --require-data
+
+      - name: Import Wyoming surface observations
+        if: matrix.source == 'wyoming-surface'
+        shell: bash
+        run: |
+          set -euo pipefail
+          current="$START_DATE"
+          failed=0
+          while [[ "$current" < "$END_DATE" || "$current" == "$END_DATE" ]]; do
+            if ! python -c 'import sys; from metos.ingestion.wyoming_surface import fetch_wyoming_surface_day; fetch_wyoming_surface_day(sys.argv[1], strict=True)' "$current"; then
+              failed=1
+            fi
+            current="$(date -u -d "$current + 1 day" +%F)"
+          done
+          exit "$failed"

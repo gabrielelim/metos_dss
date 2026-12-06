@@ -83,3 +83,21 @@ both blank for the default range. The workflow runs only on `main`.
 The importer logs and skips errors for individual soundings, including missing
 archive data and database write errors. A successful workflow therefore does
 not guarantee that every sounding was imported; check the logs for `Skipped`.
+
+## Scheduled surface observations
+
+The surface workflow runs daily at 06:30 UTC for the previous three completed
+UTC days. It imports IEM METAR for HKNA, HKNW, HKNC and HKRE into
+`kmd_metar_obs`, and uses the Wyoming surface fetcher for its station map
+(including neighboring Tanzanian stations). Wyoming METAR reports go to
+`kmd_metar_obs`; Wyoming SYNOP reports go to `kmd_synop_obs` as raw text only,
+because their decoded fields have not been validated. They do not overwrite
+existing reports. Manual Form 737 records in `kmd_meteogram_obs` are never
+modified by these imports. IEM updates do not overwrite technologist-entered
+METAR reports. The database user must be able to create and update these tables.
+
+The workflow requires the same `DB_DSN` Actions secret. A manual run can
+specify a single UTC date, or leave it blank for the default range. A job fails
+on fetch or database errors, on an empty IEM import, or when Wyoming yields no
+SYNOP reports for a day; the two sources run independently. Wyoming source
+availability is not guaranteed, so inspect failed-run logs and rerun as needed.

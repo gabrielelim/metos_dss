@@ -166,8 +166,8 @@ def fetch_metar_observations(obs_date: str, icao_code: str | None = None) -> pd.
         conn.close()
 
 
-def save_metar_observations(records):
-    """Atomically save METARs entered by a technologist."""
+def save_metar_observations(records, *, overwrite=True):
+    """Atomically save METARs, optionally leaving existing reports unchanged."""
     conn, dialect = get_connection()
     ph = "%s" if dialect == "postgres" else "?"
     values = ",".join([ph] * 11)
@@ -175,13 +175,8 @@ def save_metar_observations(records):
         with conn:
             cursor = conn.cursor()
             cursor.execute(METAR_TABLE_SQL)
-            cursor.executemany(f"""
-                INSERT INTO kmd_metar_obs (
-                    icao_code, observation_time_utc, raw_metar, temperature_c,
-                    dewpoint_c, wind_direction_deg, wind_speed_kt, pressure_hpa,
-                    cloud_amount, present_weather, source
-                ) VALUES ({values})
-                ON CONFLICT (icao_code, observation_time_utc) DO UPDATE SET
+            conflict = """
+                DO UPDATE SET
                     raw_metar=EXCLUDED.raw_metar,
                     temperature_c=EXCLUDED.temperature_c,
                     dewpoint_c=EXCLUDED.dewpoint_c,
@@ -192,7 +187,16 @@ def save_metar_observations(records):
                     cloud_amount=EXCLUDED.cloud_amount,
                     present_weather=EXCLUDED.present_weather,
                     source=EXCLUDED.source
+            """ if overwrite else "DO NOTHING"
+            cursor.executemany(f"""
+                INSERT INTO kmd_metar_obs (
+                    icao_code, observation_time_utc, raw_metar, temperature_c,
+                    dewpoint_c, wind_direction_deg, wind_speed_kt, pressure_hpa,
+                    cloud_amount, present_weather, source
+                ) VALUES ({values})
+                ON CONFLICT (icao_code, observation_time_utc) {conflict}
             """, records)
+            return cursor.rowcount
     finally:
         conn.close()
 
