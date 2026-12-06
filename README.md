@@ -11,15 +11,30 @@ used by the importer.
 
 ## Importing WIS2 SYNOP observations
 
-The WIS2 subscriber listens continuously to the public NOAA/Met Office Global
-Cache and imports BUFR observations for the dashboard's Kenya stations into
+The WIS2 subscriber listens to the public NOAA/Met Office Global Cache and
+imports BUFR observations for the dashboard's Kenya stations into
 `kmd_synop_obs`. It uses the dashboard's existing WMO station numbers and
 standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
 stations are not imported. Available reports depend on what providers publish.
 This is a live feed, not a historical backfill, and these records are not yet
 shown in the dashboard's Form 737 charts.
 
-Install the project dependencies and run this command on an always-on host:
+The GitHub Actions workflow listens for five minutes every 15 minutes and can
+also be started manually. It runs on `main` once merged. GitHub-hosted standard
+runners are free for public repositories, subject to GitHub's usage policies.
+Runs may be delayed or disabled after repository inactivity. Observations
+published while the subscriber is offline may be missed; delivery depends on
+the broker's QoS and session retention.
+
+Set the repository Actions secret `DB_DSN` to an externally reachable PostgreSQL
+connection string for the same database used by the app. For Render Postgres,
+use its **external** database URL with TLS, not the internal URL used by Render
+services. External access and database permissions must permit GitHub-hosted
+runners. Do not commit the URL. The workflow fails if the secret or database
+connection is unavailable.
+
+Alternatively, install the project dependencies and run continuously on an
+always-on host:
 
 ```sh
 python -m metos.ingestion.wis2_synop

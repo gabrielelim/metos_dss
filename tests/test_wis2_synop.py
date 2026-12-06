@@ -3,7 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import eccodes
 
@@ -117,6 +117,30 @@ class Wis2SynopTests(unittest.TestCase):
     def test_rejects_non_bufr(self):
         with self.assertRaises(ValueError):
             wis2_synop.decode_bufr(b"not a report")
+
+    def test_timed_listener_stops_after_subscription(self):
+        client = MagicMock()
+        client.loop.return_value = wis2_synop.mqtt.MQTT_ERR_SUCCESS
+
+        def loop(timeout):
+            client.on_subscribe(client, None, 1, [MagicMock(is_failure=False)], None)
+            return wis2_synop.mqtt.MQTT_ERR_SUCCESS
+
+        client.loop.side_effect = loop
+        with patch.object(wis2_synop.mqtt, "Client", return_value=client), \
+             patch.object(wis2_synop.time, "monotonic", side_effect=[0, 0, 0, 301]):
+            wis2_synop.run("broker", "cache", "client", duration_seconds=300)
+        client.connect.assert_called_once_with("broker", 8883, keepalive=60)
+        client.disconnect.assert_called_once()
+
+    def test_timed_listener_fails_if_subscription_not_confirmed(self):
+        client = MagicMock()
+        client.loop.return_value = wis2_synop.mqtt.MQTT_ERR_SUCCESS
+        with patch.object(wis2_synop.mqtt, "Client", return_value=client), \
+             patch.object(wis2_synop.time, "monotonic", side_effect=[0, 0, 0, 301]):
+            with self.assertRaisesRegex(RuntimeError, "subscription was not confirmed"):
+                wis2_synop.run("broker", "cache", "client", duration_seconds=300)
+        client.disconnect.assert_called_once()
 
 
 if __name__ == "__main__":

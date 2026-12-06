@@ -5,6 +5,7 @@ import json
 import logging
 import ssl
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -183,13 +184,16 @@ def download(url):
     return data
 
 
-def run(broker, cache_host, client_id):
+def run(broker, cache_host, client_id, duration_seconds=None):
+    if duration_seconds is not None and duration_seconds <= 0:
+        raise ValueError("Listen duration must be positive")
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2, client_id=client_id,
         clean_session=False, manual_ack=True,
     )
     client.username_pw_set("everyone", "everyone")
     client.tls_set(cert_reqs=ssl.CERT_REQUIRED)
+    subscribed = False
 
     def on_connect(client, userdata, flags, reason_code, properties):
         if reason_code.is_failure:
@@ -197,11 +201,14 @@ def run(broker, cache_host, client_id):
         result, _ = client.subscribe(TOPIC, qos=1)
         if result != mqtt.MQTT_ERR_SUCCESS:
             raise RuntimeError(f"Could not subscribe to WIS2: {result}")
-        LOG.info("Connected to WIS2 broker; subscribed to %s", TOPIC)
+        LOG.info("Connected to WIS2 broker; requesting subscription to %s", TOPIC)
 
     def on_subscribe(client, userdata, mid, reason_code_list, properties):
+        nonlocal subscribed
         if any(reason.is_failure for reason in reason_code_list):
             raise RuntimeError(f"WIS2 subscription rejected: {reason_code_list}")
+        subscribed = True
+        LOG.info("Subscribed to %s", TOPIC)
 
     def on_message(client, userdata, message):
         try:
@@ -226,8 +233,23 @@ def run(broker, cache_host, client_id):
     client.on_connect = on_connect
     client.on_subscribe = on_subscribe
     client.on_message = on_message
-    client.connect_async(broker, 8883, keepalive=60)
-    client.loop_forever(retry_first_connection=True)
+    if duration_seconds is None:
+        client.connect_async(broker, 8883, keepalive=60)
+        client.loop_forever(retry_first_connection=True)
+        return
+
+    client.connect(broker, 8883, keepalive=60)
+    deadline = time.monotonic() + duration_seconds
+    try:
+        while time.monotonic() < deadline:
+            result = client.loop(timeout=min(1, max(0, deadline - time.monotonic())))
+            if result != mqtt.MQTT_ERR_SUCCESS:
+                raise RuntimeError(f"WIS2 connection failed: {mqtt.error_string(result)}")
+        if not subscribed:
+            raise RuntimeError("WIS2 subscription was not confirmed")
+        LOG.info("Finished listening for WIS2 notifications")
+    finally:
+        client.disconnect()
 
 
 def main():
@@ -235,9 +257,10 @@ def main():
     parser.add_argument("--broker", default="wis2cache.globaldata.nws.noaa.gov")
     parser.add_argument("--cache-host", default=DEFAULT_CACHE_HOST)
     parser.add_argument("--client-id", default="metos-wis2-synop")
+    parser.add_argument("--duration-seconds", type=int, help="Stop after this many seconds")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    run(args.broker, args.cache_host, args.client_id)
+    run(args.broker, args.cache_host, args.client_id, args.duration_seconds)
 
 
 if __name__ == "__main__":
