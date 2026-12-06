@@ -6,7 +6,12 @@ from dash import Input, Output, State, ctx, dash_table, dcc, html
 from plotly.subplots import make_subplots
 
 from metos.auth.rbac import authenticate_user, register_user
-from metos.ingestion.storage import fetch_date_observations, parse_raw_metar, save_observation
+from metos.ingestion.storage import (
+    fetch_date_observations,
+    fetch_metar_observations,
+    parse_raw_metar,
+    save_observation,
+)
 
 app = dash.Dash(
     __name__,
@@ -760,7 +765,7 @@ def render_meteograms(station, frame, selected_date):
     return html.Div([kpis, html.Div(style=CARD_STYLE, children=[dcc.Graph(figure=figure)])])
 
 
-def render_aviation(station, frame, selected_date):
+def render_aviation(station, frame, selected_date, metar_observations):
     rows, spreads, winds, pressures = [], [], [], []
     worst = ("VFR", "#16a34a", "Visual conditions")
     priority = {"VFR": 0, "MVFR": 1, "IFR": 2, "LIFR": 3}
@@ -791,7 +796,6 @@ def render_aviation(station, frame, selected_date):
                 "WIND": f"{wind_dir:03d}° / {wind_speed:.0f} kt",
                 "QNH": f"{pressure:.1f} hPa" if pd.notna(pressure) else "—",
                 "SPREAD": f"{spread:.1f}°C" if spread is not None else "—",
-                "METAR": f"{station['icao']} {selected_date[-2:]}{hour}Z {wind_dir:03d}{wind_speed:02.0f}KT {weather or 'NOSIG'}",
                 "TREND": "TEMPO TSRA"
                 if "TS" in weather
                 else ("BECMG fog" if "FG" in weather else "NOSIG"),
@@ -799,6 +803,33 @@ def render_aviation(station, frame, selected_date):
         )
     latest_pressure = next((value for value in reversed(pressures) if value is not None), None)
     min_spread = min((value for value in spreads if value is not None), default=None)
+    metar_rows = [
+        {
+            "Observed UTC": record["observation_time_utc"],
+            "Raw METAR": record["raw_metar"] or "—",
+            "Temperature °C": f"{record['temperature_c']:.1f}"
+            if pd.notna(record["temperature_c"])
+            else "—",
+            "Dewpoint °C": f"{record['dewpoint_c']:.1f}"
+            if pd.notna(record["dewpoint_c"])
+            else "—",
+            "Wind direction": f"{int(record['wind_direction_deg']):03d}°"
+            if pd.notna(record["wind_direction_deg"])
+            else "—",
+            "Wind speed kt": f"{record['wind_speed_kt']:.1f}"
+            if pd.notna(record["wind_speed_kt"])
+            else "—",
+            "Pressure hPa": f"{record['pressure_hpa']:.1f}"
+            if pd.notna(record["pressure_hpa"])
+            else "—",
+            "Visibility km": f"{record['visibility_km']:.1f}"
+            if pd.notna(record["visibility_km"])
+            else "—",
+            "Clouds": record["cloud_amount"] or "—",
+            "Weather": record["present_weather"] or "—",
+        }
+        for _, record in metar_observations.iterrows()
+    ]
     figure = make_subplots(
         rows=1, cols=2, subplot_titles=("Temperature-dewpoint spread", "Surface wind speed")
     )
@@ -853,9 +884,49 @@ def render_aviation(station, frame, selected_date):
                 style={**CARD_STYLE, "marginBottom": "16px"}, children=[dcc.Graph(figure=figure)]
             ),
             html.Div(
+                style={**CARD_STYLE, "marginBottom": "16px"},
+                children=[
+                    html.H4(
+                        f"Observed METAR reports · {station['name']} ({station['icao']}) · "
+                        f"{selected_date} · {len(metar_rows)} reports"
+                    ),
+                    dash_table.DataTable(
+                        columns=[
+                            {"name": name, "id": name}
+                            for name in (
+                                "Observed UTC",
+                                "Raw METAR",
+                                "Temperature °C",
+                                "Dewpoint °C",
+                                "Wind direction",
+                                "Wind speed kt",
+                                "Pressure hPa",
+                                "Visibility km",
+                                "Clouds",
+                                "Weather",
+                            )
+                        ],
+                        data=metar_rows,
+                        page_action="native",
+                        page_size=20,
+                        style_table={"overflowX": "auto"},
+                        style_cell={
+                            "fontSize": "11px",
+                            "padding": "6px 10px",
+                            "textAlign": "left",
+                            "minWidth": "100px",
+                        },
+                    )
+                    if metar_rows
+                    else html.P("No imported METAR reports for this station and date."),
+                ],
+            ),
+            html.Div(
                 style=CARD_STYLE,
                 children=[
-                    html.H4(f"Aerodrome briefing · {station['name']} ({station['icao']})"),
+                    html.H4(
+                        f"Synoptic-hour briefing · {station['name']} ({station['icao']})"
+                    ),
                     dash_table.DataTable(
                         columns=[
                             {"name": name, "id": key}
@@ -865,7 +936,6 @@ def render_aviation(station, frame, selected_date):
                                 ("Wind", "WIND"),
                                 ("QNH", "QNH"),
                                 ("T-Td spread", "SPREAD"),
-                                ("METAR summary", "METAR"),
                                 ("Trend", "TREND"),
                             ]
                         ],
@@ -1669,7 +1739,8 @@ def render_main_section(active_nav, icao, selected_region, selected_date, _sync)
     if active_nav == "meteograms":
         return render_meteograms(station, frame, selected_date)
     if active_nav == "aviation":
-        return render_aviation(station, frame, selected_date)
+        metar_observations = fetch_metar_observations(selected_date, icao)
+        return render_aviation(station, frame, selected_date, metar_observations)
     if active_nav == "hydromet":
         return render_hydromet(station, frame, selected_date)
     if active_nav == "forecasters":
