@@ -205,7 +205,8 @@ def import_synop(text: str, wmo_station: str, icao: str = "") -> int:
             cloud_amount=EXCLUDED.cloud_amount,
             present_weather=EXCLUDED.present_weather,
             precipitation_mm=EXCLUDED.precipitation_mm,
-            raw_synop=EXCLUDED.raw_synop;
+            raw_synop=EXCLUDED.raw_synop
+        WHERE kmd_synop_obs.source <> 'Technologist SYNOP';
     """
     if dialect == "sqlite":
         sql = sql.replace("%s", "?")
@@ -221,7 +222,7 @@ def import_synop(text: str, wmo_station: str, icao: str = "") -> int:
             except ValueError:
                 continue
             cursor.execute(sql, tuple(record.values()))
-            saved += 1
+            saved += cursor.rowcount
     conn.close()
     print(f"SYNOP import finished: {saved} reports saved.")
     return saved

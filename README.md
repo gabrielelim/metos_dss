@@ -14,7 +14,20 @@ while the page is open.
 
 Technologists sign in and use the separate Technologist Entry page. Manual Form
 737 observations appear under SYNOP; newly pasted METAR reports appear under
-METAR. Historical pasted METARs saved by older versions cannot be distinguished
+METAR. The **Decode SYNOP** tab accepts one land report beginning with `AAXX`;
+select its UTC date, decode and review the preview, then save. The WMO station
+must be in the dashboard list and the report day must match the selected date.
+The decoder supports a subset of FM-12 fields; missing or unsupported values are
+not inferred. Review values against the original report before operational use.
+Saved reports appear as Technologist SYNOP in the SYNOP view. Saving does not
+replace a report already stored for the same station and time, and WIS2 does
+not replace saved technologist SYNOP reports. Existing Form 737 records are
+unaffected.
+
+The decoder uses `pymetdecoder` by UK Research and Innovation, British Antarctic
+Survey, under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+Authentication is currently a prototype and is not server-validated.
+Historical pasted METARs saved by older versions cannot be distinguished
 from Form 737 entries. The app's `DB_DSN` must point to the same PostgreSQL
 database as the importers. A missing import table or no reports for the selected
 date is shown as no data; the SYNOP importer must run before imported SYNOP data
@@ -27,8 +40,8 @@ imports BUFR observations for the dashboard's Kenya stations into
 `kmd_synop_obs`. It uses the dashboard's existing WMO station numbers and
 standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
 stations are not imported. Available reports depend on what providers publish.
-This is a live feed, not a historical backfill, and these records are not yet
-shown in the dashboard's Form 737 charts.
+This is a live feed, not a historical backfill. Imported reports are shown in
+the SYNOP observation views and Forecasters Desk.
 
 The GitHub Actions workflow listens for five minutes every 15 minutes and can
 also be started manually. It runs on `main` once merged. GitHub-hosted standard
@@ -62,7 +75,7 @@ It logs failures rather than silently discarding them. A stable, unique
 `--client-id` is needed for each subscriber; the broker's QoS and session
 retention determine whether messages can be recovered after downtime.
 `--broker` and `--cache-host` can be set for another trusted WIS2 broker and
-HTTPS cache. Only canonical BUFR links on the specified cache host are accepted,
+HTTPS cache. Only canonical or update BUFR links on the specified cache host are accepted,
 and redirects are rejected. BUFR data are stored as decoded observations:
 `raw_synop` and precipitation are left empty because the feed is not raw FM-12
 text and precipitation reporting periods vary.

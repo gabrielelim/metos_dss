@@ -117,7 +117,7 @@ def decode_bufr(data):
 
 def save_records(records):
     if not records:
-        return
+        return 0
     conn, dialect = get_connection()
     try:
         placeholder = "%s" if dialect == "postgres" else "?"
@@ -146,9 +146,11 @@ def save_records(records):
                     precipitation_mm=COALESCE(EXCLUDED.precipitation_mm, kmd_synop_obs.precipitation_mm),
                     raw_synop=COALESCE(EXCLUDED.raw_synop, kmd_synop_obs.raw_synop),
                     source=EXCLUDED.source
+                WHERE kmd_synop_obs.source <> 'Technologist SYNOP'
                 """,
                 records,
             )
+            return cursor.rowcount
     finally:
         conn.close()
 
@@ -160,9 +162,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def notification_url(payload, cache_host):
     message = json.loads(payload)
-    links = [link for link in message["links"] if link.get("rel") == "canonical"]
+    links = [link for link in message["links"] if link.get("rel") in ("canonical", "update")]
     if len(links) != 1:
-        raise ValueError("WIS2 notification must contain one canonical link")
+        raise ValueError("WIS2 notification must contain one canonical or update link")
     link = links[0]
     if link.get("type") not in ("application/bufr", "application/x-bufr"):
         return None
@@ -219,9 +221,10 @@ def run(broker, cache_host, client_id, duration_seconds=None):
                 url = None
             if url:
                 records = decode_bufr(download(url))
-                save_records(records)
+                saved = save_records(records)
                 if records:
-                    LOG.info("Saved %d SYNOP observations", len(records))
+                    LOG.info("Received %d station observations; saved %d (existing technologist reports are preserved)",
+                             len(records), saved)
             if message.qos:
                 result = client.ack(message.mid, message.qos)
                 if result != mqtt.MQTT_ERR_SUCCESS:
