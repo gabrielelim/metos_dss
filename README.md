@@ -1,13 +1,24 @@
 # metos_dss
 
-## Viewing imported METARs
+## Dashboard observations
 
-Select a station and UTC date in the dashboard. The Meteograms and Aviation
-pages plot imported METAR temperature, dewpoint, and wind speed at their actual
-observation times; the Aviation page also lists the raw reports. The separate
-synoptic-hour charts and indicators continue to use Form 737 observations.
-The app's `DB_DSN` environment variable must point to the PostgreSQL database
-used by the importer.
+Select a UTC date, region, station, and observation source (METAR or SYNOP).
+Meteograms and Aviation show the selected source's temperature, dewpoint, wind
+and pressure at each report's actual UTC time. Imported SYNOP and manual Form
+737 observations remain separately identified in the SYNOP view; imported
+station pressure and sea-level pressure are not labelled as QNH. The
+Forecasters Desk uses the same source selector for its station matrix. Hydromet
+rainfall remains an illustrative weather-code proxy, not measured precipitation;
+Climate Analysis remains illustrative. Observation views refresh every minute
+while the page is open.
+
+Technologists sign in and use the separate Technologist Entry page. Manual Form
+737 observations appear under SYNOP; newly pasted METAR reports appear under
+METAR. Historical pasted METARs saved by older versions cannot be distinguished
+from Form 737 entries. The app's `DB_DSN` must point to the same PostgreSQL
+database as the importers. A missing import table or no reports for the selected
+date is shown as no data; the SYNOP importer must run before imported SYNOP data
+can appear.
 
 ## Importing WIS2 SYNOP observations
 
