@@ -98,7 +98,9 @@ and filters by decoded station identifier, including reports without a WIGOS
 identifier in the notification. It never replaces technologist SYNOP entries.
 The listener is live-only, uses a clean MQTT session and can miss reports while
 offline. The default cache host is trusted explicitly; other hosts and redirects
-are rejected. Stored BUFR files consume disk space and must be managed by the
+are rejected. The config uses NOAA's cache broker rather than its global broker
+because the global broker also advertises URLs on other hosts, which are not
+downloaded. Stored BUFR files consume disk space and must be managed by the
 operator. No additional long-running service is started automatically.
 
 ## Scheduled Wyoming upper-air imports

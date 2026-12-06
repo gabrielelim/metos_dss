@@ -1,5 +1,5 @@
-# Public NOAA WIS2 broker. No private credentials are required.
-broker: mqtts://everyone:everyone@wis2broker.globaldata.nws.noaa.gov:8883
+# Public NOAA WIS2 cache broker. No private credentials are required.
+broker: mqtts://everyone:everyone@wis2cache.globaldata.nws.noaa.gov:8883
 topics:
   - cache/a/wis2/+/data/core/weather/surface-based-observations/synop/#
 qos: 1

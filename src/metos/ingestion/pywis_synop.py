@@ -121,12 +121,14 @@ class StationListener:
             if result != mqtt.MQTT_ERR_SUCCESS:
                 raise RuntimeError(f"Could not acknowledge WIS2 message: {result}")
 
-    def run(self, duration_seconds=None):
+    def run(self, duration_seconds=None, *, client_factory=None):
         if duration_seconds is not None and duration_seconds <= 0:
             raise ValueError("Listen duration must be positive.")
-        from pywis_pubsub.mqtt import MQTTPubSubClient
+        if client_factory is None:
+            from pywis_pubsub.mqtt import MQTTPubSubClient
+            client_factory = MQTTPubSubClient
 
-        client = MQTTPubSubClient(
+        client = client_factory(
             self.config.broker, {"verify_certs": True, "client_id": "metos-pywis-synop"},
         )
         client.conn.manual_ack_set(True)

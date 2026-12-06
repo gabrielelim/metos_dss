@@ -111,9 +111,9 @@ class PywisListenerTests(unittest.TestCase):
             callbacks["on_subscribe"](wrapper.conn, None, 7, [SimpleNamespace(is_failure=False)], None),
             0,
         )[-1]
-        with patch("pywis_pubsub.mqtt.MQTTPubSubClient", return_value=wrapper) as make_client, \
-             patch("metos.ingestion.pywis_synop.time.monotonic", side_effect=[0, 0, 2]):
-            StationListener(self.config, dry_run=True).run(1)
+        make_client = MagicMock(return_value=wrapper)
+        with patch("metos.ingestion.pywis_synop.time.monotonic", side_effect=[0, 0, 2]):
+            StationListener(self.config, dry_run=True).run(1, client_factory=make_client)
         self.assertTrue(make_client.call_args.args[1]["verify_certs"])
         wrapper.conn.manual_ack_set.assert_called_once_with(True)
         wrapper.conn.subscribe.assert_called_once_with(self.config.topics[0], qos=1)
