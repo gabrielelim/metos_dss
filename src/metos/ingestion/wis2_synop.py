@@ -161,9 +161,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def notification_url(payload, cache_host):
     message = json.loads(payload)
-    links = [link for link in message["links"] if link.get("rel") == "canonical"]
+    links = [link for link in message["links"] if link.get("rel") in ("canonical", "update")]
     if len(links) != 1:
-        raise ValueError("WIS2 notification must contain one canonical link")
+        raise ValueError("WIS2 notification must contain one canonical or update link")
     link = links[0]
     if link.get("type") not in ("application/bufr", "application/x-bufr"):
         return None

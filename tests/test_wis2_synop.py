@@ -114,6 +114,14 @@ class Wis2SynopTests(unittest.TestCase):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 wis2_synop.notification_url(payload(url), host)
 
+    def test_trusted_wis2_update_link_is_accepted(self):
+        url = f"https://{wis2_synop.DEFAULT_CACHE_HOST}/corrected.bufr4"
+        def payload(href):
+            return json.dumps({"links": [{"rel": "update", "href": href, "type": "application/bufr"}]})
+        self.assertEqual(wis2_synop.notification_url(payload(url), wis2_synop.DEFAULT_CACHE_HOST), url)
+        with self.assertRaises(ValueError):
+            wis2_synop.notification_url(payload("https://example.org/corrected.bufr4"), wis2_synop.DEFAULT_CACHE_HOST)
+
     def test_rejects_non_bufr(self):
         with self.assertRaises(ValueError):
             wis2_synop.decode_bufr(b"not a report")

@@ -75,7 +75,7 @@ It logs failures rather than silently discarding them. A stable, unique
 `--client-id` is needed for each subscriber; the broker's QoS and session
 retention determine whether messages can be recovered after downtime.
 `--broker` and `--cache-host` can be set for another trusted WIS2 broker and
-HTTPS cache. Only canonical BUFR links on the specified cache host are accepted,
+HTTPS cache. Only canonical or update BUFR links on the specified cache host are accepted,
 and redirects are rejected. BUFR data are stored as decoded observations:
 `raw_synop` and precipitation are left empty because the feed is not raw FM-12
 text and precipitation reporting periods vary.
