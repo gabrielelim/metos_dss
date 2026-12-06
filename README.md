@@ -1,5 +1,72 @@
 # metos_dss
 
+## Dashboard observations
+
+Select a UTC date, region, station, and observation source (METAR or SYNOP).
+Meteograms and Aviation show the selected source's temperature, dewpoint, wind
+and pressure at each report's actual UTC time. Imported SYNOP and manual Form
+737 observations remain separately identified in the SYNOP view; imported
+station pressure and sea-level pressure are not labelled as QNH. The
+Forecasters Desk uses the same source selector for its station matrix. Hydromet
+rainfall remains an illustrative weather-code proxy, not measured precipitation;
+Climate Analysis remains illustrative. Observation views refresh every minute
+while the page is open.
+
+Technologists sign in and use the separate Technologist Entry page. Manual Form
+737 observations appear under SYNOP; newly pasted METAR reports appear under
+METAR. Historical pasted METARs saved by older versions cannot be distinguished
+from Form 737 entries. The app's `DB_DSN` must point to the same PostgreSQL
+database as the importers. A missing import table or no reports for the selected
+date is shown as no data; the SYNOP importer must run before imported SYNOP data
+can appear.
+
+## Importing WIS2 SYNOP observations
+
+The WIS2 subscriber listens to the public NOAA/Met Office Global Cache and
+imports BUFR observations for the dashboard's Kenya stations into
+`kmd_synop_obs`. It uses the dashboard's existing WMO station numbers and
+standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
+stations are not imported. Available reports depend on what providers publish.
+This is a live feed, not a historical backfill, and these records are not yet
+shown in the dashboard's Form 737 charts.
+
+The GitHub Actions workflow listens for five minutes every 15 minutes and can
+also be started manually. It runs on `main` once merged. GitHub-hosted standard
+runners are free for public repositories, subject to GitHub's usage policies.
+Runs may be delayed or disabled after repository inactivity. Observations
+published while the subscriber is offline may be missed; delivery depends on
+the broker's QoS and session retention.
+
+Set the repository Actions secret `DB_DSN` to an externally reachable PostgreSQL
+connection string for the same database used by the app. For Render Postgres,
+use its **external** database URL with TLS, not the internal URL used by Render
+services. External access and database permissions must permit GitHub-hosted
+runners. Do not commit the URL. The workflow fails if the secret or database
+connection is unavailable.
+
+Alternatively, install the project dependencies and run continuously on an
+always-on host:
+
+```sh
+python -m metos.ingestion.wis2_synop
+```
+
+Set `DB_DSN` to the same PostgreSQL database used by the app, or run from the
+same working directory as the app to use its SQLite database. The database user
+must be able to create and update `kmd_synop_obs`. The host needs outbound TLS
+access to the broker on port 8883 and the cache over HTTPS. Public broker
+credentials are used; no private wis2box is required.
+
+Run the subscriber under a service supervisor that restarts it after failures.
+It logs failures rather than silently discarding them. A stable, unique
+`--client-id` is needed for each subscriber; the broker's QoS and session
+retention determine whether messages can be recovered after downtime.
+`--broker` and `--cache-host` can be set for another trusted WIS2 broker and
+HTTPS cache. Only canonical BUFR links on the specified cache host are accepted,
+and redirects are rejected. BUFR data are stored as decoded observations:
+`raw_synop` and precipitation are left empty because the feed is not raw FM-12
+text and precipitation reporting periods vary.
+
 ## Scheduled Wyoming upper-air imports
 
 The GitHub Actions workflow imports Nairobi/Dagoretti soundings daily at 06:00 UTC,
@@ -21,10 +88,13 @@ not guarantee that every sounding was imported; check the logs for `Skipped`.
 
 The surface workflow runs daily at 06:30 UTC for the previous three completed
 UTC days. It imports IEM METAR for HKNA, HKNW, HKNC and HKRE into
-`kmd_metar_obs`, and uses the existing Wyoming surface fetcher for its station
-map (including neighboring Tanzanian stations). Wyoming SYNOP and METAR
-observations share `kmd_meteogram_obs`; they are not saved to `kmd_synop_obs`.
-The database user must be able to create and update these tables.
+`kmd_metar_obs`, and uses the Wyoming surface fetcher for its station map
+(including neighboring Tanzanian stations). Wyoming METAR reports go to
+`kmd_metar_obs`; Wyoming SYNOP reports go to `kmd_synop_obs` as raw text only,
+because their decoded fields have not been validated. They do not overwrite
+existing reports. Manual Form 737 records in `kmd_meteogram_obs` are never
+modified by these imports. IEM updates do not overwrite technologist-entered
+METAR reports. The database user must be able to create and update these tables.
 
 The workflow requires the same `DB_DSN` Actions secret. A manual run can
 specify a single UTC date, or leave it blank for the default range. A job fails

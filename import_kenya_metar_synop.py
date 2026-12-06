@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
-from metos.ingestion.storage import get_connection
+from metos.ingestion.storage import METAR_TABLE_SQL, SYNOP_TABLE_SQL, get_connection
 
 KENYA_STATIONS = [
     {"wmo": "63740", "icao": "HKNA", "name": "Nairobi/Jomo Kenyatta"},
@@ -23,45 +23,6 @@ KENYA_STATIONS = [
     {"wmo": "63741", "icao": "HKNC", "name": "Dagoretti"},
     {"wmo": "63739", "icao": "HKRE", "name": "Moi Airbase"},
 ]
-
-METAR_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS kmd_metar_obs (
-    icao_code TEXT NOT NULL,
-    observation_time_utc TEXT NOT NULL,
-    raw_metar TEXT,
-    temperature_c REAL,
-    dewpoint_c REAL,
-    wind_direction_deg REAL,
-    wind_speed_kt REAL,
-    pressure_hpa REAL,
-    visibility_km REAL,
-    cloud_amount TEXT,
-    present_weather TEXT,
-    source TEXT NOT NULL DEFAULT 'IEM ASOS/METAR',
-    PRIMARY KEY (icao_code, observation_time_utc)
-);
-"""
-
-SYNOP_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS kmd_synop_obs (
-    wmo_station_id TEXT NOT NULL,
-    icao_code TEXT,
-    observation_time_utc TEXT NOT NULL,
-    temperature_c REAL,
-    dewpoint_c REAL,
-    wind_direction_deg REAL,
-    wind_speed_kt REAL,
-    pressure_hpa REAL,
-    sea_level_pressure_hpa REAL,
-    cloud_amount TEXT,
-    present_weather TEXT,
-    precipitation_mm REAL,
-    raw_synop TEXT,
-    source TEXT NOT NULL DEFAULT 'manual/WMO SYNOP',
-    PRIMARY KEY (wmo_station_id, observation_time_utc)
-);
-"""
-
 
 def _float(value):
     try:
@@ -123,12 +84,15 @@ def import_metar(start: date, end: date, stations: list[str]) -> int:
             pressure_hpa=EXCLUDED.pressure_hpa,
             visibility_km=EXCLUDED.visibility_km,
             cloud_amount=EXCLUDED.cloud_amount,
-            present_weather=EXCLUDED.present_weather;
+            present_weather=EXCLUDED.present_weather,
+            source=EXCLUDED.source
+        WHERE kmd_metar_obs.source <> 'Technologist METAR';
     """
     if dialect == "sqlite":
         sql = sql.replace("%s", "?")
 
     saved = 0
+    received = 0
     with conn:
         cursor = conn.cursor()
         for row in rows:
@@ -143,6 +107,8 @@ def import_metar(start: date, end: date, stations: list[str]) -> int:
             except ValueError:
                 continue
 
+            altimeter_inhg = _float(row.get("alti"))
+            visibility_miles = _float(row.get("vsby"))
             params = (
                 icao,
                 observed.astimezone(timezone.utc).isoformat(),
@@ -151,16 +117,19 @@ def import_metar(start: date, end: date, stations: list[str]) -> int:
                 _float(row.get("dwpc") or row.get("dewpoint_c")),
                 _float(row.get("drct") or row.get("wind_direction_deg")),
                 _float(row.get("sknt") or row.get("wind_speed_kt")),
-                _float(row.get("alti") or row.get("pressure_hpa")),
-                _float(row.get("vsby") or row.get("visibility_km")),
+                altimeter_inhg * 33.8638866667 if altimeter_inhg is not None
+                else _float(row.get("pressure_hpa")),
+                visibility_miles * 1.609344 if visibility_miles is not None
+                else _float(row.get("visibility_km")),
                 row.get("skyc") or row.get("cloud_amount") or "",
                 row.get("wxcodes") or row.get("present_weather") or "",
             )
             cursor.execute(sql, params)
-            saved += 1
+            received += 1
+            saved += cursor.rowcount
     conn.close()
-    print(f"METAR import finished: {saved} reports saved.")
-    return saved
+    print(f"METAR import finished: {received} reports received, {saved} inserted or updated.")
+    return received
 
 
 def parse_synop_line(raw: str, wmo_station: str, icao: str) -> dict:
@@ -266,7 +235,7 @@ def main():
     metar.add_argument("--start", required=True, type=date.fromisoformat)
     metar.add_argument("--end", required=True, type=date.fromisoformat)
     metar.add_argument("--stations", default="HKNA,HKNW,HKNC,HKRE")
-    metar.add_argument("--require-data", action="store_true", help="Fail if no reports are saved")
+    metar.add_argument("--require-data", action="store_true", help="Fail if no valid reports are received")
 
     synop = subparsers.add_parser("synop", help="Import raw WMO SYNOP reports")
     synop.add_argument("--file", required=True, help="Text file containing one SYNOP report per line")
@@ -278,9 +247,9 @@ def main():
         if args.end < args.start:
             parser.error("--end must be on or after --start")
         stations = [value.strip().upper() for value in args.stations.split(",") if value.strip()]
-        saved = import_metar(args.start, args.end, stations)
-        if args.require_data and not saved:
-            parser.exit(1, "No METAR reports were saved.\n")
+        received = import_metar(args.start, args.end, stations)
+        if args.require_data and not received:
+            parser.exit(1, "No valid METAR reports were received.\n")
     else:
         with open(args.file, "r", encoding="utf-8") as handle:
             import_synop(handle.read(), args.wmo, args.icao)
