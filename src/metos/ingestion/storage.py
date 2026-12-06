@@ -2,7 +2,7 @@ import os
 import re
 import sqlite3
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 DB_PATH = Path("data/metos_form737.db")
@@ -91,6 +91,31 @@ def fetch_date_observations(obs_date: str) -> pd.DataFrame:
     placeholder = "%s" if dialect == "postgres" else "?"
     query = f"SELECT * FROM kmd_meteogram_obs WHERE obs_date = {placeholder}"
     df = pd.read_sql_query(query, conn, params=(obs_date,))
+    conn.close()
+    return df
+
+
+def fetch_metar_observations(obs_date: str, icao_code: str) -> pd.DataFrame:
+    """Load imported raw METAR reports for one station and UTC date."""
+    start = datetime.fromisoformat(obs_date).date()
+    end = start + timedelta(days=1)
+    conn, dialect = get_connection()
+    placeholder = "%s" if dialect == "postgres" else "?"
+    query = f"""
+        SELECT observation_time_utc, raw_metar, temperature_c, dewpoint_c,
+               wind_direction_deg, wind_speed_kt, pressure_hpa, visibility_km,
+               cloud_amount, present_weather
+        FROM kmd_metar_obs
+        WHERE observation_time_utc >= {placeholder}
+          AND observation_time_utc < {placeholder}
+          AND icao_code = {placeholder}
+        ORDER BY observation_time_utc
+    """
+    df = pd.read_sql_query(
+        query,
+        conn,
+        params=(start.isoformat(), end.isoformat(), icao_code),
+    )
     conn.close()
     return df
 
