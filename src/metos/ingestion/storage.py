@@ -28,6 +28,26 @@ CREATE TABLE IF NOT EXISTS kmd_metar_obs (
 """
 
 
+SYNOP_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS kmd_synop_obs (
+    wmo_station_id TEXT NOT NULL,
+    icao_code TEXT,
+    observation_time_utc TEXT NOT NULL,
+    temperature_c REAL,
+    dewpoint_c REAL,
+    wind_direction_deg REAL,
+    wind_speed_kt REAL,
+    pressure_hpa REAL,
+    sea_level_pressure_hpa REAL,
+    cloud_amount TEXT,
+    present_weather TEXT,
+    precipitation_mm REAL,
+    raw_synop TEXT,
+    source TEXT NOT NULL DEFAULT 'manual/WMO SYNOP',
+    PRIMARY KEY (wmo_station_id, observation_time_utc)
+);
+"""
+
 def get_connection():
     """Connects to PostgreSQL (if DB_DSN is configured) or local SQLite fallback."""
     db_dsn = os.getenv("DB_DSN")
