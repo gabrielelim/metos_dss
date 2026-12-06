@@ -1,5 +1,14 @@
 # metos_dss
 
+## Viewing imported METARs
+
+Select a station and UTC date in the dashboard. The Meteograms and Aviation
+pages plot imported METAR temperature, dewpoint, and wind speed at their actual
+observation times; the Aviation page also lists the raw reports. The separate
+synoptic-hour charts and indicators continue to use Form 737 observations.
+The app's `DB_DSN` environment variable must point to the PostgreSQL database
+used by the importer.
+
 ## Scheduled Wyoming upper-air imports
 
 The GitHub Actions workflow imports Nairobi/Dagoretti soundings daily at 06:00 UTC,

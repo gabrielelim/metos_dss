@@ -636,7 +636,62 @@ def build_technologist_entry_panel(session: dict):
     )
 
 
-def render_meteograms(station, frame, selected_date):
+def render_metar_plot(station, selected_date, reports):
+    title = f"Imported METAR observations · {station['icao']} · {selected_date} UTC"
+    if reports.empty:
+        return html.Div(
+            style=CARD_STYLE,
+            children=[html.H4(title), html.P("No imported METAR reports for this station and date.")],
+        )
+
+    figure = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.1,
+        subplot_titles=("Temperature and dewpoint (°C)", "Wind speed (kt)"),
+    )
+    timestamps = reports["observation_time_utc"].tolist()
+    for column, name, color in (
+        ("temperature_c", "METAR temperature", THEME["swiss_red"]),
+        ("dewpoint_c", "METAR dewpoint", "#16a34a"),
+    ):
+        figure.add_trace(
+            go.Scatter(
+                x=timestamps,
+                y=reports[column].tolist(),
+                name=name,
+                mode="lines+markers",
+                connectgaps=False,
+                line={"color": color},
+            ),
+            row=1,
+            col=1,
+        )
+    figure.add_trace(
+        go.Scatter(
+            x=timestamps,
+            y=reports["wind_speed_kt"].tolist(),
+            name="METAR wind speed",
+            mode="lines+markers",
+            connectgaps=False,
+            line={"color": "#0ea5e9"},
+        ),
+        row=2,
+        col=1,
+    )
+    figure.update_layout(
+        template="plotly_white",
+        height=440,
+        margin={"l": 45, "r": 20, "t": 45, "b": 45},
+        hovermode="x unified",
+        legend={"orientation": "h", "y": 1.08},
+    )
+    figure.update_xaxes(title_text="Observation time (UTC)", row=2, col=1)
+    return html.Div(style=CARD_STYLE, children=[html.H4(title), dcc.Graph(figure=figure)])
+
+
+def render_meteograms(station, frame, selected_date, metar_observations):
     temps, dewpoints, winds, pressures, weather_codes = [], [], [], [], []
     for hour in HOURS_LIST:
         if not frame.empty and hour in frame.index:
@@ -762,7 +817,16 @@ def render_meteograms(station, frame, selected_date):
     )
     figure.update_xaxes(showgrid=True, gridcolor="#f1f5f9")
     figure.update_yaxes(showgrid=True, gridcolor="#f1f5f9")
-    return html.Div([kpis, html.Div(style=CARD_STYLE, children=[dcc.Graph(figure=figure)])])
+    return html.Div(
+        [
+            render_metar_plot(station, selected_date, metar_observations),
+            kpis,
+            html.Div(
+                style=CARD_STYLE,
+                children=[html.H4("Synoptic-hour observations"), dcc.Graph(figure=figure)],
+            ),
+        ]
+    )
 
 
 def render_aviation(station, frame, selected_date, metar_observations):
@@ -883,6 +947,7 @@ def render_aviation(station, frame, selected_date, metar_observations):
             html.Div(
                 style={**CARD_STYLE, "marginBottom": "16px"}, children=[dcc.Graph(figure=figure)]
             ),
+            render_metar_plot(station, selected_date, metar_observations),
             html.Div(
                 style={**CARD_STYLE, "marginBottom": "16px"},
                 children=[
@@ -1737,7 +1802,8 @@ def render_main_section(active_nav, icao, selected_region, selected_date, _sync)
         else pd.DataFrame()
     )
     if active_nav == "meteograms":
-        return render_meteograms(station, frame, selected_date)
+        metar_observations = fetch_metar_observations(selected_date, icao)
+        return render_meteograms(station, frame, selected_date, metar_observations)
     if active_nav == "aviation":
         metar_observations = fetch_metar_observations(selected_date, icao)
         return render_aviation(station, frame, selected_date, metar_observations)
