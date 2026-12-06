@@ -1,0 +1,123 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import eccodes
+
+from metos.ingestion import wis2_synop
+
+
+def bufr_fixture(compressed):
+    handle = eccodes.codes_bufr_new_from_samples("BUFR4")
+    try:
+        eccodes.codes_set(handle, "numberOfSubsets", 3)
+        eccodes.codes_set(handle, "compressedData", int(compressed))
+        eccodes.codes_set_array(
+            handle, "unexpandedDescriptors",
+            [1001, 1002, 4001, 4002, 4003, 4004, 4005, 12101, 12103, 11001, 11002, 10004, 10051],
+        )
+        values = {
+            "blockNumber": [63, 63, 60],
+            "stationNumber": [740, 741, 351],
+            "year": [2026, 2026, 2026],
+            "month": [12, 12, 12],
+            "day": [6, 6, 6],
+            "hour": [12, 12, 12],
+            "minute": [0, 0, 0],
+            "airTemperature": [297.15, 295.15, 288.15],
+            "dewpointTemperature": [287.15, 285.15, 280.15],
+            "windDirection": [180, 90, 0],
+            "windSpeed": [5, 2, 1],
+            "nonCoordinatePressure": [90000, 91000, 92000],
+            "pressureReducedToMeanSeaLevel": [101200, 101000, 102000],
+        }
+        for key, items in values.items():
+            if compressed:
+                eccodes.codes_set_array(handle, key, items)
+            else:
+                for index, item in enumerate(items, 1):
+                    eccodes.codes_set(handle, f"#{index}#{key}", item)
+        eccodes.codes_set(handle, "pack", 1)
+        return eccodes.codes_get_message(handle)
+    finally:
+        eccodes.codes_release(handle)
+
+
+class Wis2SynopTests(unittest.TestCase):
+    def test_multi_subset_compressed_and_uncompressed(self):
+        for compressed in (False, True):
+            with self.subTest(compressed=compressed):
+                records = wis2_synop.decode_bufr(bufr_fixture(compressed))
+                self.assertEqual([row[:3] for row in records], [
+                    ("63740", "HKNA", "2026-12-06T12:00:00+00:00"),
+                    ("63741", "HKNC", "2026-12-06T12:00:00+00:00"),
+                ])
+                self.assertAlmostEqual(records[0][3], 24)
+                self.assertAlmostEqual(records[0][4], 14)
+                self.assertAlmostEqual(records[0][6], 9.71922246)
+                self.assertEqual(records[0][7:9], (900, 1012))
+                self.assertEqual(records[0][-1], "WIS2 BUFR")
+
+    def test_wigos_identifier_and_missing_values(self):
+        handle = eccodes.codes_bufr_new_from_samples("BUFR4")
+        try:
+            eccodes.codes_set(handle, "masterTablesVersionNumber", 35)
+            eccodes.codes_set_array(
+                handle, "unexpandedDescriptors",
+                [1125, 1126, 1127, 1128, 4001, 4002, 4003, 4004, 4005, 12101],
+            )
+            for key, value in {
+                "wigosIdentifierSeries": 0, "wigosIssuerOfIdentifier": 20000,
+                "wigosIssueNumber": 0, "wigosLocalIdentifierCharacter": "63740",
+                "year": 2026, "month": 6, "day": 6, "hour": 12, "minute": 0,
+            }.items():
+                eccodes.codes_set(handle, key, value)
+            eccodes.codes_set(handle, "pack", 1)
+            data = eccodes.codes_get_message(handle)
+        finally:
+            eccodes.codes_release(handle)
+        records = wis2_synop.decode_bufr(data)
+        self.assertEqual(records[0][:3], ("63740", "HKNA", "2026-06-06T12:00:00+00:00"))
+        self.assertIsNone(records[0][3])
+
+    def test_store_and_reimport_updates_same_report(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            with patch.object(wis2_synop, "get_connection",
+                              side_effect=lambda: (sqlite3.connect(path), "sqlite")):
+                wis2_synop.save_records(records)
+                replacement = list(records[0])
+                replacement[3] = 25.0
+                wis2_synop.save_records([tuple(replacement)])
+            with sqlite3.connect(path) as conn:
+                rows = conn.execute(
+                    "SELECT wmo_station_id, temperature_c, source FROM kmd_synop_obs "
+                    "ORDER BY wmo_station_id"
+                ).fetchall()
+            self.assertEqual(rows, [("63740", 25, "WIS2 BUFR"),
+                                    ("63741", records[1][3], "WIS2 BUFR")])
+
+    def test_only_trusted_https_canonical_bufr_links_are_followed(self):
+        def payload(url, content_type="application/bufr"):
+            return json.dumps({"links": [{"rel": "canonical", "href": url, "type": content_type}]})
+
+        host = wis2_synop.DEFAULT_CACHE_HOST
+        url = f"https://{host}/example.bufr4"
+        self.assertEqual(wis2_synop.notification_url(payload(url), host), url)
+        self.assertIsNone(wis2_synop.notification_url(payload(url, "application/json"), host))
+        for url in (f"http://{host}/file", f"https://{host}.example.org/file",
+                    f"https://user@{host}/file", f"https://{host}:444/file"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                wis2_synop.notification_url(payload(url), host)
+
+    def test_rejects_non_bufr(self):
+        with self.assertRaises(ValueError):
+            wis2_synop.decode_bufr(b"not a report")
+
+
+if __name__ == "__main__":
+    unittest.main()
