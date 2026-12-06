@@ -26,8 +26,6 @@ CREATE TABLE IF NOT EXISTS kmd_metar_obs (
     PRIMARY KEY (icao_code, observation_time_utc)
 );
 """
-
-
 SYNOP_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS kmd_synop_obs (
     wmo_station_id TEXT NOT NULL,

@@ -24,7 +24,6 @@ KENYA_STATIONS = [
     {"wmo": "63739", "icao": "HKRE", "name": "Moi Airbase"},
 ]
 
-
 def _float(value):
     try:
         value = (value or "").strip()

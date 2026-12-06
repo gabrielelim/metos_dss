@@ -21,6 +21,8 @@ dependencies = [
     "pyyaml>=6.0.2",
     "python-dotenv>=1.0.1",
     "siphon>=0.10.0",
+    "eccodes>=2.38.0",
+    "paho-mqtt>=2.1.0,<3",
 ]
 
 [tool.setuptools.packages.find]
