@@ -15,7 +15,7 @@ import urllib.parse
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 
-from metos.ingestion.storage import get_connection
+from metos.ingestion.storage import METAR_TABLE_SQL, SYNOP_TABLE_SQL, get_connection
 
 KENYA_STATIONS = [
     {"wmo": "63740", "icao": "HKNA", "name": "Nairobi/Jomo Kenyatta"},
@@ -23,44 +23,6 @@ KENYA_STATIONS = [
     {"wmo": "63741", "icao": "HKNC", "name": "Dagoretti"},
     {"wmo": "63739", "icao": "HKRE", "name": "Moi Airbase"},
 ]
-
-METAR_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS kmd_metar_obs (
-    icao_code TEXT NOT NULL,
-    observation_time_utc TEXT NOT NULL,
-    raw_metar TEXT,
-    temperature_c REAL,
-    dewpoint_c REAL,
-    wind_direction_deg REAL,
-    wind_speed_kt REAL,
-    pressure_hpa REAL,
-    visibility_km REAL,
-    cloud_amount TEXT,
-    present_weather TEXT,
-    source TEXT NOT NULL DEFAULT 'IEM ASOS/METAR',
-    PRIMARY KEY (icao_code, observation_time_utc)
-);
-"""
-
-SYNOP_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS kmd_synop_obs (
-    wmo_station_id TEXT NOT NULL,
-    icao_code TEXT,
-    observation_time_utc TEXT NOT NULL,
-    temperature_c REAL,
-    dewpoint_c REAL,
-    wind_direction_deg REAL,
-    wind_speed_kt REAL,
-    pressure_hpa REAL,
-    sea_level_pressure_hpa REAL,
-    cloud_amount TEXT,
-    present_weather TEXT,
-    precipitation_mm REAL,
-    raw_synop TEXT,
-    source TEXT NOT NULL DEFAULT 'manual/WMO SYNOP',
-    PRIMARY KEY (wmo_station_id, observation_time_utc)
-);
-"""
 
 
 def _float(value):
@@ -139,6 +101,8 @@ def import_metar(start: date, end: date, stations: list[str]) -> int:
             except ValueError:
                 continue
 
+            altimeter_inhg = _float(row.get("alti"))
+            visibility_miles = _float(row.get("vsby"))
             params = (
                 icao,
                 observed.astimezone(timezone.utc).isoformat(),
@@ -147,8 +111,10 @@ def import_metar(start: date, end: date, stations: list[str]) -> int:
                 _float(row.get("dwpc") or row.get("dewpoint_c")),
                 _float(row.get("drct") or row.get("wind_direction_deg")),
                 _float(row.get("sknt") or row.get("wind_speed_kt")),
-                _float(row.get("alti") or row.get("pressure_hpa")),
-                _float(row.get("vsby") or row.get("visibility_km")),
+                altimeter_inhg * 33.8638866667 if altimeter_inhg is not None
+                else _float(row.get("pressure_hpa")),
+                visibility_miles * 1.609344 if visibility_miles is not None
+                else _float(row.get("visibility_km")),
                 row.get("skyc") or row.get("cloud_amount") or "",
                 row.get("wxcodes") or row.get("present_weather") or "",
             )

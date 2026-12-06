@@ -1,3 +1,6 @@
+import re
+from datetime import datetime, timedelta, timezone
+
 import dash
 import numpy as np
 import pandas as pd
@@ -6,10 +9,14 @@ from dash import Input, Output, State, ctx, dash_table, dcc, html
 from plotly.subplots import make_subplots
 
 from metos.auth.rbac import authenticate_user, register_user
+from metos.dashboard.observations import prepare_observations
+from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.storage import (
     fetch_date_observations,
     fetch_metar_observations,
+    fetch_synop_observations,
     parse_raw_metar,
+    save_metar_observations,
     save_observation,
 )
 
@@ -20,233 +27,6 @@ app = dash.Dash(
 )
 server = app.server
 
-FORM_737_STATIONS = [
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKME",
-        "wmo": "695",
-        "name": "Meru",
-        "basin": "Tana Upper",
-        "is_aero": False,
-        "elev_ft": 5000,
-    },
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKNY",
-        "wmo": "694",
-        "name": "Nanyuki",
-        "basin": "Ewaso Ng'iro",
-        "is_aero": True,
-        "elev_ft": 6389,
-    },
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKNI",
-        "wmo": "717",
-        "name": "Nyeri",
-        "basin": "Tana Upper",
-        "is_aero": False,
-        "elev_ft": 5830,
-    },
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKEM",
-        "wmo": "720",
-        "name": "Embu",
-        "basin": "Tana Middle",
-        "is_aero": False,
-        "elev_ft": 4898,
-    },
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKRE",
-        "wmo": "739",
-        "name": "Moi Airbase",
-        "basin": "Athi Upper",
-        "is_aero": True,
-        "elev_ft": 5375,
-    },
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKNA",
-        "wmo": "740",
-        "name": "Nairobi (JKIA)",
-        "basin": "Athi Upper",
-        "is_aero": True,
-        "elev_ft": 5330,
-    },
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKNW",
-        "wmo": "742",
-        "name": "Nairobi (Wilson)",
-        "basin": "Athi Upper",
-        "is_aero": True,
-        "elev_ft": 5536,
-    },
-    {
-        "region": "HIGHLANDS & NAIROBI",
-        "icao": "HKNC",
-        "wmo": "741",
-        "name": "Dagoretti",
-        "basin": "Athi Upper",
-        "is_aero": False,
-        "elev_ft": 5900,
-    },
-    {
-        "region": "NORTH EASTERN",
-        "icao": "HKMA",
-        "wmo": "624",
-        "name": "Mandera",
-        "basin": "Daua / Juba",
-        "is_aero": True,
-        "elev_ft": 758,
-    },
-    {
-        "region": "NORTH EASTERN",
-        "icao": "HKMY",
-        "wmo": "619",
-        "name": "Moyale",
-        "basin": "Chalbi / Turbi",
-        "is_aero": True,
-        "elev_ft": 3650,
-    },
-    {
-        "region": "NORTH EASTERN",
-        "icao": "HKMB",
-        "wmo": "641",
-        "name": "Marsabit",
-        "basin": "Chalbi / Ewaso",
-        "is_aero": True,
-        "elev_ft": 4390,
-    },
-    {
-        "region": "NORTH EASTERN",
-        "icao": "HKWJ",
-        "wmo": "671",
-        "name": "Wajir",
-        "basin": "Ewaso Lower",
-        "is_aero": True,
-        "elev_ft": 770,
-    },
-    {
-        "region": "NORTH EASTERN",
-        "icao": "HKGA",
-        "wmo": "723",
-        "name": "Garissa",
-        "basin": "Tana Lower",
-        "is_aero": True,
-        "elev_ft": 476,
-    },
-    {
-        "region": "SOUTH EASTERN",
-        "icao": "HKMK",
-        "wmo": "745",
-        "name": "Katumani",
-        "basin": "Athi Middle",
-        "is_aero": False,
-        "elev_ft": 5250,
-    },
-    {
-        "region": "SOUTH EASTERN",
-        "icao": "HKMU",
-        "wmo": "766",
-        "name": "Makindu",
-        "basin": "Athi Middle",
-        "is_aero": True,
-        "elev_ft": 3280,
-    },
-    {
-        "region": "SOUTH EASTERN",
-        "icao": "HKVO",
-        "wmo": "793",
-        "name": "Voi",
-        "basin": "Tsavo / Sabaki",
-        "is_aero": True,
-        "elev_ft": 1837,
-    },
-    {
-        "region": "COASTAL",
-        "icao": "HKLU",
-        "wmo": "772",
-        "name": "Lamu (Manda)",
-        "basin": "Coastal North",
-        "is_aero": True,
-        "elev_ft": 20,
-    },
-    {
-        "region": "COASTAL",
-        "icao": "HKML",
-        "wmo": "799",
-        "name": "Malindi",
-        "basin": "Sabaki Mouth",
-        "is_aero": True,
-        "elev_ft": 80,
-    },
-    {
-        "region": "COASTAL",
-        "icao": "HKMS",
-        "wmo": "798",
-        "name": "Msabaha",
-        "basin": "Coastal Central",
-        "is_aero": False,
-        "elev_ft": 300,
-    },
-    {
-        "region": "COASTAL",
-        "icao": "HKMP",
-        "wmo": "797",
-        "name": "Mtwapa",
-        "basin": "Coastal Central",
-        "is_aero": False,
-        "elev_ft": 70,
-    },
-    {
-        "region": "COASTAL",
-        "icao": "HKMO",
-        "wmo": "820",
-        "name": "Mombasa (Moi Intl)",
-        "basin": "Coastal South",
-        "is_aero": True,
-        "elev_ft": 200,
-    },
-    {
-        "region": "NE HIGHLANDS TZ",
-        "icao": "HTAR",
-        "wmo": "789",
-        "name": "Arusha",
-        "basin": "Pangani Upper",
-        "is_aero": True,
-        "elev_ft": 4550,
-    },
-    {
-        "region": "NE HIGHLANDS TZ",
-        "icao": "HTKJ",
-        "wmo": "791",
-        "name": "Kilimanjaro",
-        "basin": "Pangani Upper",
-        "is_aero": True,
-        "elev_ft": 2932,
-    },
-    {
-        "region": "NE HIGHLANDS TZ",
-        "icao": "HTMS",
-        "wmo": "790",
-        "name": "Moshi",
-        "basin": "Pangani Upper",
-        "is_aero": True,
-        "elev_ft": 2720,
-    },
-    {
-        "region": "NE HIGHLANDS TZ",
-        "icao": "HTSE",
-        "wmo": "816",
-        "name": "Same",
-        "basin": "Pangani Middle",
-        "is_aero": False,
-        "elev_ft": 2820,
-    },
-]
 REGIONS = ["ALL", *dict.fromkeys(station["region"] for station in FORM_737_STATIONS)]
 HOURS_LIST = [f"{hour:02d}00" for hour in range(24)]
 THEME = {
@@ -283,13 +63,13 @@ def classify_flight_category(oktas: int, wx: str, wind_speed: float) -> tuple[st
     return "VFR", "#16a34a", "Visual conditions"
 
 
-def format_synop_cell(temp_c, dew_c, wind_dir, wind_speed, pressure, weather):
+def format_synop_cell(temp_c, dew_c, wind_dir, wind_speed, pressure, weather, pressure_kind="QNH"):
     temp = f"{round(temp_c)}" if pd.notna(temp_c) else "--"
     dewpoint = f"{round(dew_c)}" if pd.notna(dew_c) else "--"
     direction = f"{int(wind_dir):03d}°/" if pd.notna(wind_dir) else ""
-    speed = f"{round(wind_speed)}kt" if pd.notna(wind_speed) else "0kt"
-    qnh = f" Q{round(pressure)}" if pd.notna(pressure) else ""
-    wx = f" {weather}" if weather else ""
+    speed = f"{round(wind_speed)}kt" if pd.notna(wind_speed) else "--"
+    qnh = f" {'Q' if pressure_kind == 'QNH' else 'P'}{round(pressure)}" if pd.notna(pressure) else ""
+    wx = f" {weather}" if pd.notna(weather) and weather else ""
     return f"{temp}/{dewpoint} | {direction}{speed}{qnh}{wx}".strip()
 
 
@@ -311,30 +91,24 @@ def evaluate_cell_style(row_idx: int, icao: str, wind_speed: float, weather: str
     return None
 
 
-def load_matrix_from_db(obs_date: str):
-    saved = fetch_date_observations(obs_date)
-    lookup = (
-        {(row["obs_hour_utc"], row["icao_code"]): row for _, row in saved.iterrows()}
-        if not saved.empty
-        else {}
-    )
+def load_matrix_from_db(reports):
+    lookup = {}
+    for _, record in reports.iterrows():
+        hour = record["observation_time_utc"].strftime("%H00")
+        key = (hour, record["icao_code"])
+        text = format_synop_cell(
+            record["temperature_c"], record["dewpoint_c"],
+            record["wind_direction_deg"], record["wind_speed_kt"],
+            record["pressure_hpa"], record["present_weather"], record["pressure_kind"],
+        )
+        lookup.setdefault(key, []).append(
+            f"{record['observation_time_utc'].strftime('%H:%M')} {record['display_source']}: {text}"
+        )
     records = []
     for hour in HOURS_LIST:
         row_data = {"HOURS": hour}
         for station in FORM_737_STATIONS:
-            record = lookup.get((hour, station["icao"]))
-            row_data[station["icao"]] = (
-                format_synop_cell(
-                    record["temp_dry_c"],
-                    record["dewpoint_c"],
-                    record["wind_dir_deg"],
-                    record["wind_speed_kt"],
-                    record["pressure_hpa"],
-                    record["present_wx_code"],
-                )
-                if record is not None
-                else "—"
-            )
+            row_data[station["icao"]] = "\n".join(lookup.get((hour, station["icao"]), [])) or "—"
         records.append(row_data)
     return records
 
@@ -433,7 +207,7 @@ def nav_button(label: str, icon: str, button_id: str, active: bool):
     )
 
 
-def build_technologist_entry_panel(session: dict):
+def build_technologist_entry_panel(session: dict, selected_station="HKNA"):
     return html.Div(
         style={**CARD_STYLE, "marginBottom": "16px", "borderLeft": f"4px solid {THEME['teal']}"},
         children=[
@@ -491,7 +265,7 @@ def build_technologist_entry_panel(session: dict):
                                                     }
                                                     for s in FORM_737_STATIONS
                                                 ],
-                                                value="HKNA",
+                                                value=selected_station,
                                                 clearable=False,
                                             ),
                                         ],
@@ -514,7 +288,6 @@ def build_technologist_entry_panel(session: dict):
                                     dcc.Input(
                                         id="entry-temp",
                                         type="number",
-                                        value=24,
                                         step=0.5,
                                         placeholder="Temp °C",
                                         style={"width": "80px"},
@@ -522,7 +295,6 @@ def build_technologist_entry_panel(session: dict):
                                     dcc.Input(
                                         id="entry-dew",
                                         type="number",
-                                        value=14,
                                         step=0.5,
                                         placeholder="Dewpoint °C",
                                         style={"width": "80px"},
@@ -530,7 +302,6 @@ def build_technologist_entry_panel(session: dict):
                                     dcc.Input(
                                         id="entry-wdir",
                                         type="number",
-                                        value=60,
                                         min=0,
                                         max=360,
                                         placeholder="Direction °",
@@ -539,7 +310,6 @@ def build_technologist_entry_panel(session: dict):
                                     dcc.Input(
                                         id="entry-wind",
                                         type="number",
-                                        value=12,
                                         min=0,
                                         max=120,
                                         placeholder="Wind kt",
@@ -548,7 +318,6 @@ def build_technologist_entry_panel(session: dict):
                                     dcc.Input(
                                         id="entry-qnh",
                                         type="number",
-                                        value=1016,
                                         min=950,
                                         max=1050,
                                         placeholder="QNH hPa",
@@ -557,7 +326,7 @@ def build_technologist_entry_panel(session: dict):
                                     dcc.Dropdown(
                                         id="entry-oktas",
                                         options=[{"label": str(i), "value": i} for i in range(9)],
-                                        value=4,
+                                        placeholder="Cloud oktas",
                                         style={"width": "75px"},
                                     ),
                                     dcc.Dropdown(
@@ -636,386 +405,133 @@ def build_technologist_entry_panel(session: dict):
     )
 
 
-def render_metar_plot(station, selected_date, reports):
-    title = f"Imported METAR observations · {station['icao']} · {selected_date} UTC"
+def render_observations(station, selected_date, source, reports, aviation=False):
+    title = f"{source} observations · {station['name']} ({station['icao']}) · {selected_date} UTC"
     if reports.empty:
-        return html.Div(
-            style=CARD_STYLE,
-            children=[html.H4(title), html.P("No imported METAR reports for this station and date.")],
-        )
+        return html.Div(style=CARD_STYLE, children=[
+            html.H4(title),
+            html.P(f"No {source} observations for this station and date."),
+        ])
 
     figure = make_subplots(
-        rows=2,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.1,
-        subplot_titles=("Temperature and dewpoint (°C)", "Wind speed (kt)"),
+        rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+        subplot_titles=("Temperature and dewpoint (°C)", "Wind speed (kt)", "Pressure (hPa)"),
     )
-    timestamps = reports["observation_time_utc"].tolist()
-    for column, name, color in (
-        ("temperature_c", "METAR temperature", THEME["swiss_red"]),
-        ("dewpoint_c", "METAR dewpoint", "#16a34a"),
-    ):
-        figure.add_trace(
-            go.Scatter(
-                x=timestamps,
-                y=reports[column].tolist(),
-                name=name,
-                mode="lines+markers",
-                connectgaps=False,
-                line={"color": color},
-            ),
-            row=1,
-            col=1,
-        )
-    figure.add_trace(
-        go.Scatter(
-            x=timestamps,
-            y=reports["wind_speed_kt"].tolist(),
-            name="METAR wind speed",
-            mode="lines+markers",
-            connectgaps=False,
-            line={"color": "#0ea5e9"},
-        ),
-        row=2,
-        col=1,
-    )
+    for label, group in reports.groupby("display_source", sort=False):
+        x = group["observation_time_utc"].tolist()
+        for field, name, color in (
+            ("temperature_c", "Temperature", THEME["swiss_red"]),
+            ("dewpoint_c", "Dewpoint", "#16a34a"),
+        ):
+            figure.add_trace(go.Scatter(
+                x=x, y=group[field].tolist(), name=f"{label} {name}",
+                mode="lines+markers", connectgaps=False,
+                line={"color": color, "dash": "dot" if label == "Form 737" else "solid"},
+                legendgroup=label,
+            ), row=1, col=1)
+        figure.add_trace(go.Scatter(
+            x=x, y=group["wind_speed_kt"].tolist(), name=f"{label} wind",
+            mode="lines+markers", connectgaps=False, legendgroup=label,
+        ), row=2, col=1)
+        figure.add_trace(go.Scatter(
+            x=x, y=group["pressure_hpa"].tolist(),
+            name=f"{label} {group['pressure_kind'].iloc[0]}",
+            mode="lines+markers", connectgaps=False, legendgroup=label,
+        ), row=3, col=1)
+        if group["sea_level_pressure_hpa"].notna().any():
+            figure.add_trace(go.Scatter(
+                x=x, y=group["sea_level_pressure_hpa"].tolist(),
+                name=f"{label} sea-level pressure", mode="lines+markers",
+                connectgaps=False, legendgroup=label,
+            ), row=3, col=1)
     figure.update_layout(
-        template="plotly_white",
-        height=440,
-        margin={"l": 45, "r": 20, "t": 45, "b": 45},
-        hovermode="x unified",
-        legend={"orientation": "h", "y": 1.08},
+        template="plotly_white", height=600, hovermode="x unified",
+        margin={"l": 45, "r": 20, "t": 55, "b": 45},
+        uirevision=f"{source}-{station['icao']}-{selected_date}",
     )
-    figure.update_xaxes(title_text="Observation time (UTC)", row=2, col=1)
-    return html.Div(style=CARD_STYLE, children=[html.H4(title), dcc.Graph(figure=figure)])
+    day_start = datetime.fromisoformat(selected_date).replace(tzinfo=timezone.utc)
+    figure.update_xaxes(range=[day_start, day_start + timedelta(days=1)])
+    figure.update_xaxes(title_text="Observation time (UTC)", row=3, col=1)
 
+    def number(value, suffix=""):
+        return f"{value:.1f}{suffix}" if pd.notna(value) else "—"
 
-def render_meteograms(station, frame, selected_date, metar_observations):
-    temps, dewpoints, winds, pressures, weather_codes = [], [], [], [], []
-    for hour in HOURS_LIST:
-        if not frame.empty and hour in frame.index:
-            row = frame.loc[hour]
-            temps.append(row["temp_dry_c"])
-            dewpoints.append(row["dewpoint_c"])
-            winds.append(row["wind_speed_kt"] if pd.notna(row["wind_speed_kt"]) else 0.0)
-            pressures.append(row["pressure_hpa"])
-            weather_codes.append(row["present_wx_code"] or "")
-        else:
-            temps.append(None)
-            dewpoints.append(None)
-            winds.append(0.0)
-            pressures.append(None)
-            weather_codes.append("")
-    valid_temps = [value for value in temps if value is not None]
-    valid_pressures = [value for value in pressures if value is not None]
-    active_weather = list(dict.fromkeys(value for value in weather_codes if value))
-    kpis = html.Div(
-        style={"display": "flex", "gap": "14px", "marginBottom": "18px", "flexWrap": "wrap"},
-        children=[
-            build_kpi_card(
-                "Daily max temperature",
-                f"{max(valid_temps):.1f}°C" if valid_temps else "—",
-                f"Min {min(valid_temps):.1f}°C · {station['name']}"
-                if valid_temps
-                else "No observations",
-                THEME["swiss_red"],
-            ),
-            build_kpi_card(
-                "Peak 10m wind",
-                f"{max(winds):.0f} kt" if any(winds) else "—",
-                "Alert threshold: 20 kt",
-                "#0d9488",
-            ),
-            build_kpi_card(
-                "Mean sea-level QNH",
-                f"{np.mean(valid_pressures):.1f} hPa" if valid_pressures else "—",
-                f"Coverage: {len(valid_temps)}/24 hours",
-                "#1d4ed8",
-            ),
-            build_kpi_card(
-                "Significant weather",
-                ", ".join(active_weather) or "NIL / Clear",
-                f"{station['icao']} · {station['basin']}",
-                "#b45309" if active_weather else "#334155",
-            ),
-        ],
+    rows = []
+    for _, record in reports.iterrows():
+        pressure = number(record["pressure_hpa"])
+        rows.append({
+            "UTC": record["observation_time_utc"].strftime("%Y-%m-%d %H:%M"),
+            "Source": record["display_source"],
+            "Temperature °C": number(record["temperature_c"]),
+            "Dewpoint °C": number(record["dewpoint_c"]),
+            "Wind direction": number(record["wind_direction_deg"], "°"),
+            "Wind kt": number(record["wind_speed_kt"]),
+            "QNH hPa": pressure if record["pressure_kind"] == "QNH" else "—",
+            "Station pressure hPa": pressure if record["pressure_kind"] == "Station pressure" else "—",
+            "Sea-level pressure hPa": number(record["sea_level_pressure_hpa"]),
+            "Weather": record["present_weather"] if pd.notna(record["present_weather"]) else "—",
+            "Clouds": record["cloud_amount"] if pd.notna(record["cloud_amount"]) else "—",
+            "Visibility km": number(record["visibility_km"]),
+            "Raw report": record["raw_report"] if pd.notna(record["raw_report"]) else "—",
+        })
+    table = dash_table.DataTable(
+        columns=[{"name": name, "id": name} for name in rows[0]],
+        data=rows, page_action="native", page_size=20,
+        style_table={"overflowX": "auto"},
+        style_cell={"fontSize": "11px", "padding": "6px 10px", "textAlign": "left"},
     )
-    figure = make_subplots(
-        rows=3,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.08,
-        row_heights=[0.42, 0.30, 0.28],
-        subplot_titles=(
-            f"{station['name']} ({station['icao']} / WMO {station['wmo']}) — Temperature & Dewpoint · {selected_date}",
-            "10m Wind Speed (kt) & Present Weather",
-            "QNH Atmospheric Pressure (hPa)",
-        ),
-    )
-    figure.add_trace(
-        go.Scatter(
-            x=HOURS_LIST,
-            y=temps,
-            name="Dry-bulb temperature",
-            mode="lines+markers",
-            connectgaps=False,
-            line={"color": THEME["swiss_red"], "width": 2.8},
-        ),
-        row=1,
-        col=1,
-    )
-    figure.add_trace(
-        go.Scatter(
-            x=HOURS_LIST,
-            y=dewpoints,
-            name="Dewpoint",
-            mode="lines+markers",
-            connectgaps=False,
-            line={"color": "#16a34a", "width": 2.2},
-        ),
-        row=1,
-        col=1,
-    )
-    bar_colors = [
-        "#dc2626"
-        if (wind >= 20 or wx in ("TS", "+RA", "FG"))
-        else ("#16a34a" if (wind >= 15 or wx in ("RA", "SH", "BR")) else "#0ea5e9")
-        for wind, wx in zip(winds, weather_codes)
-    ]
-    figure.add_trace(
-        go.Bar(
-            x=HOURS_LIST,
-            y=winds,
-            name="Wind speed",
-            marker_color=bar_colors,
-            text=weather_codes,
-            textposition="outside",
-        ),
-        row=2,
-        col=1,
-    )
-    figure.add_hline(y=20, line_dash="dot", line_color=THEME["swiss_red"], row=2, col=1)
-    figure.add_trace(
-        go.Scatter(
-            x=HOURS_LIST,
-            y=pressures,
-            name="QNH",
-            mode="lines+markers",
-            connectgaps=False,
-            line={"color": "#4f46e5", "width": 2.2},
-        ),
-        row=3,
-        col=1,
-    )
-    figure.update_layout(
-        template="plotly_white",
-        height=540,
-        margin={"l": 45, "r": 20, "t": 45, "b": 30},
-        hovermode="x unified",
-        legend={"orientation": "h", "y": 1.03},
-    )
-    figure.update_xaxes(showgrid=True, gridcolor="#f1f5f9")
-    figure.update_yaxes(showgrid=True, gridcolor="#f1f5f9")
-    return html.Div(
-        [
-            render_metar_plot(station, selected_date, metar_observations),
-            kpis,
-            html.Div(
-                style=CARD_STYLE,
-                children=[html.H4("Synoptic-hour observations"), dcc.Graph(figure=figure)],
-            ),
-        ]
-    )
-
-
-def render_aviation(station, frame, selected_date, metar_observations):
-    rows, spreads, winds, pressures = [], [], [], []
-    worst = ("VFR", "#16a34a", "Visual conditions")
-    priority = {"VFR": 0, "MVFR": 1, "IFR": 2, "LIFR": 3}
-    for hour in HOURS_LIST:
-        if frame.empty or hour not in frame.index:
-            spreads.append(None)
-            winds.append(0.0)
-            pressures.append(None)
-            continue
-        row = frame.loc[hour]
-        temp, dew = row["temp_dry_c"], row["dewpoint_c"]
-        wind_dir = int(row["wind_dir_deg"]) if pd.notna(row["wind_dir_deg"]) else 0
-        wind_speed = float(row["wind_speed_kt"]) if pd.notna(row["wind_speed_kt"]) else 0.0
-        pressure = row["pressure_hpa"]
-        oktas = int(row["cloud_oktas"]) if pd.notna(row["cloud_oktas"]) else 0
-        weather = str(row["present_wx_code"] or "")
-        category, color, description = classify_flight_category(oktas, weather, wind_speed)
-        if priority[category] > priority[worst[0]]:
-            worst = category, color, description
-        spread = round(temp - dew, 1) if pd.notna(temp) and pd.notna(dew) else None
-        spreads.append(spread)
-        winds.append(wind_speed)
-        pressures.append(pressure)
-        rows.append(
-            {
-                "UTC": hour,
-                "CATEGORY": category,
-                "WIND": f"{wind_dir:03d}° / {wind_speed:.0f} kt",
-                "QNH": f"{pressure:.1f} hPa" if pd.notna(pressure) else "—",
-                "SPREAD": f"{spread:.1f}°C" if spread is not None else "—",
-                "TREND": "TEMPO TSRA"
-                if "TS" in weather
-                else ("BECMG fog" if "FG" in weather else "NOSIG"),
-            }
-        )
-    latest_pressure = next((value for value in reversed(pressures) if value is not None), None)
-    min_spread = min((value for value in spreads if value is not None), default=None)
-    metar_rows = [
-        {
-            "Observed UTC": record["observation_time_utc"],
-            "Raw METAR": record["raw_metar"] or "—",
-            "Temperature °C": f"{record['temperature_c']:.1f}"
-            if pd.notna(record["temperature_c"])
-            else "—",
-            "Dewpoint °C": f"{record['dewpoint_c']:.1f}"
-            if pd.notna(record["dewpoint_c"])
-            else "—",
-            "Wind direction": f"{int(record['wind_direction_deg']):03d}°"
-            if pd.notna(record["wind_direction_deg"])
-            else "—",
-            "Wind speed kt": f"{record['wind_speed_kt']:.1f}"
-            if pd.notna(record["wind_speed_kt"])
-            else "—",
-            "Pressure hPa": f"{record['pressure_hpa']:.1f}"
-            if pd.notna(record["pressure_hpa"])
-            else "—",
-            "Visibility km": f"{record['visibility_km']:.1f}"
-            if pd.notna(record["visibility_km"])
-            else "—",
-            "Clouds": record["cloud_amount"] or "—",
-            "Weather": record["present_weather"] or "—",
-        }
-        for _, record in metar_observations.iterrows()
-    ]
-    figure = make_subplots(
-        rows=1, cols=2, subplot_titles=("Temperature-dewpoint spread", "Surface wind speed")
-    )
-    figure.add_trace(
-        go.Scatter(x=HOURS_LIST, y=spreads, name="T-Td spread", mode="lines+markers"), row=1, col=1
-    )
-    figure.add_hline(y=3, line_dash="dash", line_color="#9333ea", row=1, col=1)
-    figure.add_trace(
-        go.Bar(x=HOURS_LIST, y=winds, name="Wind speed", marker_color=THEME["aviation_blue"]),
-        row=1,
-        col=2,
-    )
-    figure.add_hline(y=20, line_dash="dot", line_color=THEME["swiss_red"], row=1, col=2)
-    figure.update_layout(template="plotly_white", height=340, hovermode="x unified")
-    return html.Div(
-        [
-            html.Div(
-                style={
-                    "display": "flex",
-                    "gap": "14px",
-                    "marginBottom": "16px",
-                    "flexWrap": "wrap",
-                },
-                children=[
-                    build_kpi_card(
-                        "Flight category heuristic",
-                        worst[0],
-                        f"{station['icao']} · {worst[2]}",
-                        worst[1],
-                    ),
-                    build_kpi_card(
-                        "Aerodrome QNH",
-                        f"{latest_pressure:.1f} hPa" if latest_pressure is not None else "—",
-                        f"Field elevation: {station['elev_ft']} ft",
-                        THEME["aviation_blue"],
-                    ),
-                    build_kpi_card(
-                        "Minimum T-Td spread",
-                        f"{min_spread:.1f}°C" if min_spread is not None else "—",
-                        "Fog/stratus watch when < 3°C",
-                        "#9333ea",
-                    ),
-                    build_kpi_card(
-                        "Peak surface wind",
-                        f"{max(winds):.0f} kt",
-                        "Review local operational limits",
-                        THEME["swiss_red"],
-                    ),
-                ],
-            ),
-            html.Div(
-                style={**CARD_STYLE, "marginBottom": "16px"}, children=[dcc.Graph(figure=figure)]
-            ),
-            render_metar_plot(station, selected_date, metar_observations),
-            html.Div(
-                style={**CARD_STYLE, "marginBottom": "16px"},
-                children=[
-                    html.H4(
-                        f"Observed METAR reports · {station['name']} ({station['icao']}) · "
-                        f"{selected_date} · {len(metar_rows)} reports"
-                    ),
-                    dash_table.DataTable(
-                        columns=[
-                            {"name": name, "id": name}
-                            for name in (
-                                "Observed UTC",
-                                "Raw METAR",
-                                "Temperature °C",
-                                "Dewpoint °C",
-                                "Wind direction",
-                                "Wind speed kt",
-                                "Pressure hPa",
-                                "Visibility km",
-                                "Clouds",
-                                "Weather",
-                            )
-                        ],
-                        data=metar_rows,
-                        page_action="native",
-                        page_size=20,
-                        style_table={"overflowX": "auto"},
-                        style_cell={
-                            "fontSize": "11px",
-                            "padding": "6px 10px",
-                            "textAlign": "left",
-                            "minWidth": "100px",
-                        },
-                    )
-                    if metar_rows
-                    else html.P("No imported METAR reports for this station and date."),
-                ],
-            ),
-            html.Div(
-                style=CARD_STYLE,
-                children=[
-                    html.H4(
-                        f"Synoptic-hour briefing · {station['name']} ({station['icao']})"
-                    ),
-                    dash_table.DataTable(
-                        columns=[
-                            {"name": name, "id": key}
-                            for name, key in [
-                                ("UTC", "UTC"),
-                                ("Category", "CATEGORY"),
-                                ("Wind", "WIND"),
-                                ("QNH", "QNH"),
-                                ("T-Td spread", "SPREAD"),
-                                ("Trend", "TREND"),
-                            ]
-                        ],
-                        data=rows,
-                        style_table={
-                            "overflowX": "auto",
-                            "maxHeight": "340px",
-                            "overflowY": "auto",
-                        },
-                        style_cell={"fontSize": "11px", "padding": "6px 10px", "textAlign": "left"},
-                    ),
-                ],
-            ),
-        ]
-    )
+    heading = "Aviation observations" if aviation else "Station meteogram"
+    cards = []
+    if aviation:
+        qnh = reports.loc[reports["pressure_kind"] == "QNH", "pressure_hpa"].dropna()
+        wind = reports["wind_speed_kt"].dropna()
+        spread = (reports["temperature_c"] - reports["dewpoint_c"]).dropna()
+        categories = []
+        cloud_codes = {"SKC": 0, "CLR": 0, "CAVOK": 0, "FEW": 2, "SCT": 4, "BKN": 6, "OVC": 8}
+        for _, record in reports.iterrows():
+            if pd.isna(record["cloud_amount"]) or pd.isna(record["wind_speed_kt"]):
+                continue
+            cloud = str(record["cloud_amount"]).upper()
+            oktas = next((value for code, value in cloud_codes.items() if cloud.startswith(code)), None)
+            if cloud.endswith(" OKTAS"):
+                oktas = int(cloud.split()[0])
+            weather = record["present_weather"]
+            if oktas is not None and pd.notna(weather) and not str(weather).isdigit():
+                categories.append(classify_flight_category(oktas, str(weather), record["wind_speed_kt"]))
+        priority = {"VFR": 0, "MVFR": 1, "IFR": 2, "LIFR": 3}
+        worst = max(categories, key=lambda item: priority[item[0]]) if categories else None
+        cards = [html.Div(
+            style={"display": "flex", "gap": "14px", "marginBottom": "16px", "flexWrap": "wrap"},
+            children=[
+                build_kpi_card(
+                    "Flight category heuristic", worst[0] if worst else "—",
+                    "Simplified; only reports with cloud, wind and weather",
+                    worst[1] if worst else "#334155",
+                ),
+                build_kpi_card(
+                    "Latest QNH", f"{qnh.iloc[-1]:.1f} hPa" if not qnh.empty else "—",
+                    "Not inferred from station or sea-level pressure", THEME["aviation_blue"],
+                ),
+                build_kpi_card(
+                    "Minimum T-Td spread", f"{spread.min():.1f}°C" if not spread.empty else "—",
+                    "Only reports with both measurements", "#9333ea",
+                ),
+                build_kpi_card(
+                    "Peak surface wind", f"{wind.max():.0f} kt" if not wind.empty else "—",
+                    "Review local operational limits", THEME["swiss_red"],
+                ),
+            ],
+        )]
+    return html.Div(cards + [
+        html.Div(style=CARD_STYLE, children=[
+            html.H4(f"{heading} · {title}"),
+            dcc.Graph(figure=figure),
+        ]),
+        html.Div(style={**CARD_STYLE, "marginTop": "16px"}, children=[
+            html.H4("Observed values"),
+            table,
+        ]),
+    ])
 
 
 def render_hydromet(station, frame, selected_date):
@@ -1089,11 +605,11 @@ def render_hydromet(station, frame, selected_date):
     )
 
 
-def render_forecasters(station, selected_region, selected_date):
-    records = load_matrix_from_db(selected_date)
+def render_forecasters(station, selected_region, selected_date, source, reports):
+    records = load_matrix_from_db(reports)
     columns = build_columns(selected_region)
     visible = [column["id"] for column in columns if column["id"] != "HOURS"]
-    count = sum(value != "—" for row in records for key, value in row.items() if key != "HOURS")
+    count = sum(row[icao] != "—" for row in records for icao in visible)
     return html.Div(
         [
             html.Div(
@@ -1122,7 +638,7 @@ def render_forecasters(station, selected_region, selected_date):
             html.Div(
                 style=CARD_STYLE,
                 children=[
-                    html.H4("KMD Digital Synoptic Meteogram · Form 737"),
+                    html.H4(f"KMD Digital Meteogram · {source}"),
                     dash_table.DataTable(
                         data=records,
                         columns=columns,
@@ -1139,6 +655,7 @@ def render_forecasters(station, selected_region, selected_date):
                             "textAlign": "center",
                             "fontSize": "11px",
                             "padding": "6px 4px",
+                            "whiteSpace": "pre-line",
                         },
                         style_data_conditional=compute_alert_styles(records, visible),
                     ),
@@ -1241,6 +758,7 @@ app.layout = html.Div(
         dcc.Store(id="active-nav-store", data="meteograms"),
         dcc.Store(id="tech-session-store", storage_type="session"),
         dcc.Store(id="db-sync-trigger", data=0),
+        dcc.Interval(id="observation-refresh", interval=60_000, n_intervals=0),
         html.Div(
             style={
                 "width": "255px",
@@ -1308,6 +826,7 @@ app.layout = html.Div(
                                 nav_button("Hydromet", "💧", "nav-hydromet", False),
                                 nav_button("Forecasters Desk", "🧭", "nav-forecasters", False),
                                 nav_button("Climate Analysis", "🌍", "nav-climate", False),
+                                nav_button("Technologist Entry", "✍️", "nav-technologist", False),
                             ],
                         ),
                     ]
@@ -1356,7 +875,29 @@ app.layout = html.Div(
                             },
                             children=[
                                 dcc.DatePickerSingle(
-                                    id="date-picker", date="2026-12-05", display_format="DD/MM/YYYY"
+                                    id="date-picker",
+                                    date=datetime.now(timezone.utc).date().isoformat(),
+                                    display_format="DD/MM/YYYY",
+                                    clearable=False,
+                                ),
+                                html.Div(
+                                    style={"width": "140px"},
+                                    children=[
+                                        html.Label(
+                                            "Observation source",
+                                            style={"fontSize": "11px", "color": THEME["text_muted"]},
+                                        ),
+                                        dcc.Dropdown(
+                                            id="observation-source",
+                                            options=[
+                                                {"label": "METAR", "value": "METAR"},
+                                                {"label": "SYNOP", "value": "SYNOP"},
+                                            ],
+                                            value="METAR",
+                                            clearable=False,
+                                            searchable=False,
+                                        )
+                                    ],
                                 ),
                                 html.Div(
                                     style={"width": "195px"},
@@ -1389,7 +930,20 @@ app.layout = html.Div(
                                         )
                                     ],
                                 ),
-                                html.Div(id="topbar-auth-slot"),
+                                html.Div(
+                                    id="topbar-auth-slot",
+                                    style={"display": "flex", "alignItems": "center", "gap": "8px"},
+                                    children=[
+                                        html.Span(id="tech-auth-label"),
+                                        html.Button(
+                                            "Sign In / Sign Up", id="open-auth-modal-btn", n_clicks=0,
+                                        ),
+                                        html.Button(
+                                            "Sign Out", id="tech-logout-btn", n_clicks=0,
+                                            style={"display": "none"},
+                                        ),
+                                    ],
+                                ),
                             ],
                         ),
                     ],
@@ -1558,15 +1112,19 @@ app.layout = html.Div(
     Input("nav-hydromet", "n_clicks"),
     Input("nav-forecasters", "n_clicks"),
     Input("nav-climate", "n_clicks"),
+    Input("nav-technologist", "n_clicks"),
     State("active-nav-store", "data"),
 )
-def switch_sidebar_nav(_meteograms, _aviation, _hydromet, _forecasters, _climate, _current_nav):
+def switch_sidebar_nav(
+    _meteograms, _aviation, _hydromet, _forecasters, _climate, _technologist, _current_nav
+):
     nav_map = {
         "nav-meteograms": ("meteograms", "Home · Station Meteograms"),
         "nav-aviation": ("aviation", "Aviation Forecasters · Aerodrome Desk"),
         "nav-hydromet": ("hydromet", "Hydromet · Basin Rainfall"),
         "nav-forecasters": ("forecasters", "Forecasters Desk · Form 737"),
         "nav-climate": ("climate", "Climate Analysis · Monthly Normals"),
+        "nav-technologist": ("technologist", "Technologist · Form 737 Entry"),
     }
     active, title = nav_map.get(ctx.triggered_id, ("meteograms", "Home · Station Meteograms"))
     buttons = [
@@ -1575,15 +1133,26 @@ def switch_sidebar_nav(_meteograms, _aviation, _hydromet, _forecasters, _climate
         nav_button("Hydromet", "💧", "nav-hydromet", active == "hydromet"),
         nav_button("Forecasters Desk", "🧭", "nav-forecasters", active == "forecasters"),
         nav_button("Climate Analysis", "🌍", "nav-climate", active == "climate"),
+        nav_button("Technologist Entry", "✍️", "nav-technologist", active == "technologist"),
     ]
     return active, buttons, title
 
 
-@app.callback(Output("tech-form-container", "children"), Input("tech-session-store", "data"))
-def render_technologist_entry(session):
+@app.callback(
+    Output("tech-form-container", "children"),
+    Input("tech-session-store", "data"),
+    Input("active-nav-store", "data"),
+    State("station-selector", "value"),
+)
+def render_technologist_entry(session, active_nav, selected_station):
+    if active_nav != "technologist":
+        return None
     if session and session.get("role") == "technologist":
-        return build_technologist_entry_panel(session)
-    return None
+        return build_technologist_entry_panel(session, selected_station or "HKNA")
+    return html.Div(
+        style=CARD_STYLE,
+        children=[html.H4("Technologist entry"), html.P("Sign in as a technologist to enter observations.")],
+    )
 
 
 @app.callback(
@@ -1650,53 +1219,31 @@ def process_modal_auth(
     return dash.no_update, "", base_style
 
 
-@app.callback(Output("topbar-auth-slot", "children"), Input("tech-session-store", "data"))
+@app.callback(
+    Output("tech-auth-label", "children"),
+    Output("tech-auth-label", "style"),
+    Output("open-auth-modal-btn", "style"),
+    Output("tech-logout-btn", "style"),
+    Input("tech-session-store", "data"),
+)
 def update_topbar_auth_button(session):
+    label = {
+        "backgroundColor": THEME["teal"], "color": "white", "padding": "5px 11px",
+        "borderRadius": "16px", "fontSize": "12px", "fontWeight": "600",
+    }
+    sign_in = {
+        "backgroundColor": THEME["swiss_red"], "color": "white", "border": "none",
+        "borderRadius": "6px", "padding": "7px 14px", "fontSize": "12px",
+        "fontWeight": "600", "cursor": "pointer",
+    }
+    sign_out = {
+        "backgroundColor": "#f1f5f9", "border": "1px solid #cbd5e1",
+        "borderRadius": "6px", "padding": "6px 10px", "fontSize": "12px",
+        "cursor": "pointer",
+    }
     if session:
-        return html.Div(
-            style={"display": "flex", "alignItems": "center", "gap": "8px"},
-            children=[
-                html.Span(
-                    f"{session['username']} ({session['role']})",
-                    style={
-                        "backgroundColor": THEME["teal"],
-                        "color": "white",
-                        "padding": "5px 11px",
-                        "borderRadius": "16px",
-                        "fontSize": "12px",
-                        "fontWeight": "600",
-                    },
-                ),
-                html.Button(
-                    "Sign Out",
-                    id="tech-logout-btn",
-                    n_clicks=0,
-                    style={
-                        "backgroundColor": "#f1f5f9",
-                        "border": "1px solid #cbd5e1",
-                        "borderRadius": "6px",
-                        "padding": "6px 10px",
-                        "fontSize": "12px",
-                        "cursor": "pointer",
-                    },
-                ),
-            ],
-        )
-    return html.Button(
-        "Sign In / Sign Up",
-        id="open-auth-modal-btn",
-        n_clicks=0,
-        style={
-            "backgroundColor": THEME["swiss_red"],
-            "color": "white",
-            "border": "none",
-            "borderRadius": "6px",
-            "padding": "7px 14px",
-            "fontSize": "12px",
-            "fontWeight": "600",
-            "cursor": "pointer",
-        },
-    )
+        return f"{session['username']} ({session['role']})", label, {"display": "none"}, sign_out
+    return "", {"display": "none"}, sign_in, {"display": "none"}
 
 
 @app.callback(
@@ -1747,7 +1294,9 @@ def handle_data_entry(
 ):
     if not session or session.get("role") != "technologist":
         return dash.no_update, "Sign in as Technologist to save observations."
-    if ctx.triggered_id == "submit-obs-btn":
+    if ctx.triggered_id == "submit-obs-btn" and _manual:
+        if not any(value is not None for value in (temp, dew, wind_dir, wind_speed, qnh, oktas)) and not weather:
+            return dash.no_update, "Enter at least one observation before saving."
         save_observation(
             {
                 "obs_date": selected_date,
@@ -1763,23 +1312,56 @@ def handle_data_entry(
             }
         )
         message = f"Saved {icao} ({hour} UTC on {selected_date})."
-    elif ctx.triggered_id == "submit-metar-btn" and raw_text:
+    elif ctx.triggered_id == "submit-metar-btn" and _metar and raw_text:
         lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+        if not lines:
+            return dash.no_update, "Paste at least one METAR report."
+        records = []
+        valid_stations = {station["icao"] for station in FORM_737_STATIONS}
         for line in lines:
-            save_observation(parse_raw_metar(line, selected_date))
+            time_match = re.search(r"\b(\d{2})(\d{2})(\d{2})Z\b", line.upper())
+            tokens = line.upper().split()
+            icao_index = 1 if tokens and tokens[0] == "METAR" else 0
+            if not time_match or len(tokens) <= icao_index or tokens[icao_index] not in valid_stations:
+                return dash.no_update, "Each METAR needs a known station and DDHHMMZ time."
+            try:
+                day, hour, minute = map(int, time_match.groups())
+                observed = datetime.fromisoformat(selected_date).replace(
+                    hour=hour, minute=minute, tzinfo=timezone.utc,
+                )
+                if observed.day != day:
+                    return dash.no_update, "METAR day must match the selected UTC date."
+            except ValueError:
+                return dash.no_update, "Invalid METAR date or time."
+            parsed = parse_raw_metar(line, selected_date)
+            records.append((
+                parsed["icao_code"], observed.isoformat(), line,
+                parsed["temp_dry_c"], parsed["dewpoint_c"], parsed["wind_dir_deg"],
+                parsed["wind_speed_kt"], parsed["pressure_hpa"],
+                f"{parsed['cloud_oktas']} oktas" if parsed["cloud_oktas"] is not None else None,
+                parsed["present_wx_code"], "Technologist METAR",
+            ))
+        save_metar_observations(records)
         message = f"Decoded and saved {len(lines)} METAR report(s)."
     else:
         return dash.no_update, ""
     return (sync_count or 0) + 1, message
 
 
-@app.callback(Output("station-selector", "options"), Input("region-filter", "value"))
-def filter_station_dropdown(selected_region):
-    return [
+@app.callback(
+    Output("station-selector", "options"),
+    Output("station-selector", "value"),
+    Input("region-filter", "value"),
+    State("station-selector", "value"),
+)
+def filter_station_dropdown(selected_region, selected_station):
+    options = [
         {"label": f"{station['name']} ({station['icao']})", "value": station["icao"]}
         for station in FORM_737_STATIONS
         if selected_region == "ALL" or station["region"] == selected_region
     ]
+    values = {option["value"] for option in options}
+    return options, selected_station if selected_station in values else options[0]["value"]
 
 
 @app.callback(
@@ -1789,28 +1371,45 @@ def filter_station_dropdown(selected_region):
     Input("region-filter", "value"),
     Input("date-picker", "date"),
     Input("db-sync-trigger", "data"),
+    Input("observation-source", "value"),
+    Input("observation-refresh", "n_intervals"),
 )
-def render_main_section(active_nav, icao, selected_region, selected_date, _sync):
+def render_main_section(
+    active_nav, icao, selected_region, selected_date, _sync, source="METAR", _refresh=0,
+):
+    if active_nav == "technologist":
+        return None
     icao = icao or "HKNA"
     station = next(
         (item for item in FORM_737_STATIONS if item["icao"] == icao), FORM_737_STATIONS[5]
     )
-    saved = fetch_date_observations(selected_date)
-    frame = (
-        saved[saved["icao_code"] == icao].set_index("obs_hour_utc")
-        if not saved.empty
-        else pd.DataFrame()
-    )
-    if active_nav == "meteograms":
-        metar_observations = fetch_metar_observations(selected_date, icao)
-        return render_meteograms(station, frame, selected_date, metar_observations)
-    if active_nav == "aviation":
-        metar_observations = fetch_metar_observations(selected_date, icao)
-        return render_aviation(station, frame, selected_date, metar_observations)
+    if active_nav == "climate":
+        return render_climate(station)
+    all_stations = active_nav == "forecasters"
+    if source == "METAR":
+        imported = fetch_metar_observations(selected_date, None if all_stations else icao)
+        manual = pd.DataFrame()
+    else:
+        wmo = f"63{station['wmo'].zfill(3)}"
+        imported = fetch_synop_observations(
+            selected_date, None if all_stations else icao, None if all_stations else wmo,
+        )
+        manual = fetch_date_observations(selected_date)
+        if not all_stations and not manual.empty:
+            manual = manual[manual["icao_code"] == icao]
+    reports = prepare_observations(source, imported, manual, FORM_737_STATIONS)
+    if active_nav in ("meteograms", "aviation"):
+        return render_observations(station, selected_date, source, reports, active_nav == "aviation")
     if active_nav == "hydromet":
+        frame = pd.DataFrame()
+        if not reports.empty:
+            frame = reports.assign(
+                obs_hour_utc=reports["observation_time_utc"].dt.strftime("%H00"),
+                present_wx_code=reports["present_weather"],
+            ).drop_duplicates("obs_hour_utc", keep="last").set_index("obs_hour_utc")
         return render_hydromet(station, frame, selected_date)
     if active_nav == "forecasters":
-        return render_forecasters(station, selected_region, selected_date)
+        return render_forecasters(station, selected_region, selected_date, source, reports)
     return render_climate(station)
 
 

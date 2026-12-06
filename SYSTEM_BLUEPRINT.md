@@ -61,18 +61,19 @@ implementation.
 
 ### METAR bulletin
 
-1. A technologist pastes one or more METAR lines.
+1. A technologist opens the separate entry page and pastes one or more METAR lines.
 2. The parser extracts the station, observation hour, wind, temperature/dewpoint,
    QNH, weather code, and a simplified cloud amount.
-3. Each parsed record is saved through the same observation upsert path.
-4. The matrix and chart refresh from persisted records.
+3. Newly entered METAR reports are saved in `kmd_metar_obs`.
+4. Selecting METAR displays them in the matrix and station charts.
 
 ### Review
 
-1. A user selects a synoptic date and region.
-2. The application loads observations for the date and builds a 24-row matrix.
-3. The selected station's hourly temperature, dewpoint, and wind values are
-   plotted; configured thresholds highlight potentially hazardous conditions.
+1. A user selects a UTC date, region, station, and METAR or SYNOP source.
+2. The application loads the selected source for its matrix and station charts.
+3. SYNOP includes imported reports and Form 737 records with distinct labels.
+   Report timestamps and missing values are preserved; imported SYNOP station
+   pressure is distinguished from QNH and sea-level pressure.
 
 ## 6. Data Model
 
@@ -88,6 +89,12 @@ and `updated_at`. Saving an existing key replaces its measurement values.
 One account per username, with full name, password hash, role, active flag, and
 creation timestamp. Passwords are hashed with Werkzeug helpers; plaintext
 passwords are not stored in this table.
+
+### `kmd_metar_obs` and `kmd_synop_obs`
+
+Imported reports use station and UTC observation time as keys. The METAR table
+also stores newly pasted METAR reports. The SYNOP table contains imported SYNOP
+observations; it is separate from manually entered `kmd_meteogram_obs` records.
 
 The schema is created by application code when storage/auth functions are used;
 there are not yet versioned database migrations or a separate station catalogue.

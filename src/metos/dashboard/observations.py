@@ -1,0 +1,62 @@
+"""Normalize stored observations for source-aware dashboard views."""
+
+import pandas as pd
+
+
+def prepare_observations(source, imported, manual, stations):
+    imported = imported.copy()
+    if source == "METAR":
+        if not imported.empty:
+            # Older IEM imports stored altimeter inches of mercury in this column.
+            legacy = (
+                imported["source"].eq("IEM ASOS/METAR")
+                & imported["pressure_hpa"].between(20, 40)
+            )
+            imported.loc[legacy, "pressure_hpa"] *= 33.8638866667
+        imported["display_source"] = "METAR"
+        imported["pressure_kind"] = "QNH"
+        imported["raw_report"] = imported.get("raw_metar")
+        imported["sea_level_pressure_hpa"] = None
+        frames = [imported]
+    else:
+        station_ids = {f"63{item['wmo'].zfill(3)}": item["icao"] for item in stations}
+        if not imported.empty:
+            imported["icao_code"] = imported["icao_code"].where(
+                imported["icao_code"].notna() & imported["icao_code"].ne(""),
+                imported["wmo_station_id"].map(station_ids),
+            )
+        imported["display_source"] = "Imported SYNOP"
+        imported["pressure_kind"] = "Station pressure"
+        imported["raw_report"] = imported.get("raw_synop")
+        manual = manual.rename(columns={
+            "temp_dry_c": "temperature_c",
+            "wind_dir_deg": "wind_direction_deg",
+            "present_wx_code": "present_weather",
+        }).copy()
+        if not manual.empty:
+            manual["observation_time_utc"] = (
+                manual["obs_date"] + "T" + manual["obs_hour_utc"].str[:2] + ":"
+                + manual["obs_hour_utc"].str[2:] + ":00+00:00"
+            )
+        manual["display_source"] = "Form 737"
+        manual["pressure_kind"] = "QNH"
+        manual["sea_level_pressure_hpa"] = None
+        manual["raw_report"] = None
+        if not manual.empty:
+            manual["cloud_amount"] = manual["cloud_oktas"].map(
+                lambda value: f"{int(value)} oktas" if pd.notna(value) else None
+            )
+        frames = [imported, manual]
+
+    columns = [
+        "icao_code", "observation_time_utc", "temperature_c", "dewpoint_c",
+        "wind_direction_deg", "wind_speed_kt", "pressure_hpa", "sea_level_pressure_hpa",
+        "present_weather", "cloud_amount", "visibility_km", "display_source",
+        "pressure_kind", "raw_report",
+    ]
+    frames = [frame.reindex(columns=columns) for frame in frames if not frame.empty]
+    if not frames:
+        return pd.DataFrame(columns=columns)
+    result = pd.concat(frames, ignore_index=True)
+    result["observation_time_utc"] = pd.to_datetime(result["observation_time_utc"], utc=True)
+    return result.sort_values(["observation_time_utc", "display_source"], kind="stable")

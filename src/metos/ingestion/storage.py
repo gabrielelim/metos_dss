@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import sqlite3
@@ -6,7 +7,46 @@ from datetime import datetime, timedelta, timezone
 import pandas as pd
 
 DB_PATH = Path("data/metos_form737.db")
+LOG = logging.getLogger(__name__)
 
+METAR_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS kmd_metar_obs (
+    icao_code TEXT NOT NULL,
+    observation_time_utc TEXT NOT NULL,
+    raw_metar TEXT,
+    temperature_c REAL,
+    dewpoint_c REAL,
+    wind_direction_deg REAL,
+    wind_speed_kt REAL,
+    pressure_hpa REAL,
+    visibility_km REAL,
+    cloud_amount TEXT,
+    present_weather TEXT,
+    source TEXT NOT NULL DEFAULT 'IEM ASOS/METAR',
+    PRIMARY KEY (icao_code, observation_time_utc)
+);
+"""
+
+
+SYNOP_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS kmd_synop_obs (
+    wmo_station_id TEXT NOT NULL,
+    icao_code TEXT,
+    observation_time_utc TEXT NOT NULL,
+    temperature_c REAL,
+    dewpoint_c REAL,
+    wind_direction_deg REAL,
+    wind_speed_kt REAL,
+    pressure_hpa REAL,
+    sea_level_pressure_hpa REAL,
+    cloud_amount TEXT,
+    present_weather TEXT,
+    precipitation_mm REAL,
+    raw_synop TEXT,
+    source TEXT NOT NULL DEFAULT 'manual/WMO SYNOP',
+    PRIMARY KEY (wmo_station_id, observation_time_utc)
+);
+"""
 
 def get_connection():
     """Connects to PostgreSQL (if DB_DSN is configured) or local SQLite fallback."""
@@ -95,29 +135,112 @@ def fetch_date_observations(obs_date: str) -> pd.DataFrame:
     return df
 
 
-def fetch_metar_observations(obs_date: str, icao_code: str) -> pd.DataFrame:
-    """Load imported raw METAR reports for one station and UTC date."""
+def fetch_metar_observations(obs_date: str, icao_code: str | None = None) -> pd.DataFrame:
+    """Load imported METAR reports for a UTC date and optionally a station."""
     start = datetime.fromisoformat(obs_date).date()
     end = start + timedelta(days=1)
     conn, dialect = get_connection()
     placeholder = "%s" if dialect == "postgres" else "?"
-    query = f"""
-        SELECT observation_time_utc, raw_metar, temperature_c, dewpoint_c,
-               wind_direction_deg, wind_speed_kt, pressure_hpa, visibility_km,
-               cloud_amount, present_weather
-        FROM kmd_metar_obs
-        WHERE observation_time_utc >= {placeholder}
-          AND observation_time_utc < {placeholder}
-          AND icao_code = {placeholder}
-        ORDER BY observation_time_utc
-    """
-    df = pd.read_sql_query(
-        query,
-        conn,
-        params=(start.isoformat(), end.isoformat(), icao_code),
-    )
-    conn.close()
-    return df
+    columns = [
+        "icao_code", "observation_time_utc", "raw_metar", "temperature_c", "dewpoint_c",
+        "wind_direction_deg", "wind_speed_kt", "pressure_hpa", "visibility_km",
+        "cloud_amount", "present_weather", "source",
+    ]
+    try:
+        if not _table_exists(conn, dialect, "kmd_metar_obs"):
+            LOG.info("METAR table is not present; no reports have been imported.")
+            return pd.DataFrame(columns=columns)
+        query = f"""
+            SELECT icao_code, observation_time_utc, raw_metar, temperature_c, dewpoint_c,
+                   wind_direction_deg, wind_speed_kt, pressure_hpa, visibility_km,
+                   cloud_amount, present_weather, source
+            FROM kmd_metar_obs
+            WHERE observation_time_utc >= {placeholder}
+              AND observation_time_utc < {placeholder}
+              {f'AND icao_code = {placeholder}' if icao_code else ''}
+            ORDER BY observation_time_utc
+        """
+        params = (start.isoformat(), end.isoformat())
+        if icao_code:
+            params += (icao_code,)
+        return pd.read_sql_query(query, conn, params=params)
+    finally:
+        conn.close()
+
+
+def save_metar_observations(records):
+    """Atomically save METARs entered by a technologist."""
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    values = ",".join([ph] * 11)
+    try:
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(METAR_TABLE_SQL)
+            cursor.executemany(f"""
+                INSERT INTO kmd_metar_obs (
+                    icao_code, observation_time_utc, raw_metar, temperature_c,
+                    dewpoint_c, wind_direction_deg, wind_speed_kt, pressure_hpa,
+                    cloud_amount, present_weather, source
+                ) VALUES ({values})
+                ON CONFLICT (icao_code, observation_time_utc) DO UPDATE SET
+                    raw_metar=EXCLUDED.raw_metar,
+                    temperature_c=EXCLUDED.temperature_c,
+                    dewpoint_c=EXCLUDED.dewpoint_c,
+                    wind_direction_deg=EXCLUDED.wind_direction_deg,
+                    wind_speed_kt=EXCLUDED.wind_speed_kt,
+                    pressure_hpa=EXCLUDED.pressure_hpa,
+                    visibility_km=EXCLUDED.visibility_km,
+                    cloud_amount=EXCLUDED.cloud_amount,
+                    present_weather=EXCLUDED.present_weather,
+                    source=EXCLUDED.source
+            """, records)
+    finally:
+        conn.close()
+
+
+def _table_exists(conn, dialect, table):
+    cursor = conn.cursor()
+    if dialect == "postgres":
+        cursor.execute("SELECT to_regclass(%s)", (table,))
+    else:
+        cursor.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
+    row = cursor.fetchone()
+    return bool(row and row[0])
+
+
+def fetch_synop_observations(
+    obs_date: str, icao_code: str | None = None, wmo_station_id: str | None = None,
+) -> pd.DataFrame:
+    """Load imported SYNOP reports for a UTC date and optionally a station."""
+    start = datetime.fromisoformat(obs_date).date()
+    end = start + timedelta(days=1)
+    conn, dialect = get_connection()
+    columns = [
+        "icao_code", "wmo_station_id", "observation_time_utc", "raw_synop", "temperature_c", "dewpoint_c",
+        "wind_direction_deg", "wind_speed_kt", "pressure_hpa", "sea_level_pressure_hpa",
+        "cloud_amount", "present_weather", "source",
+    ]
+    try:
+        if not _table_exists(conn, dialect, "kmd_synop_obs"):
+            LOG.info("SYNOP table is not present; no reports have been imported.")
+            return pd.DataFrame(columns=columns)
+        ph = "%s" if dialect == "postgres" else "?"
+        query = f"""
+            SELECT {', '.join(columns)}
+            FROM kmd_synop_obs
+            WHERE observation_time_utc >= {ph} AND observation_time_utc < {ph}
+              {f'AND (wmo_station_id = {ph} OR icao_code = {ph})' if icao_code else ''}
+            ORDER BY observation_time_utc
+        """
+        params = (start.isoformat(), end.isoformat())
+        if icao_code:
+            params += (wmo_station_id, icao_code)
+        return pd.read_sql_query(
+            query, conn, params=params,
+        )
+    finally:
+        conn.close()
 
 
 def parse_raw_metar(raw_text: str, default_date: str) -> dict:
@@ -132,7 +255,7 @@ def parse_raw_metar(raw_text: str, default_date: str) -> dict:
 
     wind_match = re.search(r"\b(\d{3}|VRB)(\d{2,3})(?:G\d{2,3})?KT\b", raw_text.upper())
     wind_dir = int(wind_match.group(1)) if (wind_match and wind_match.group(1).isdigit()) else None
-    wind_kt = float(wind_match.group(2)) if wind_match else 0.0
+    wind_kt = float(wind_match.group(2)) if wind_match else None
 
     temp_match = re.search(r"\b(M?\d{2})/(M?\d{2})\b", raw_text.upper())
     def _t(s):
@@ -141,16 +264,19 @@ def parse_raw_metar(raw_text: str, default_date: str) -> dict:
     dew_c = _t(temp_match.group(2)) if temp_match else None
 
     qnh_match = re.search(r"\bQ(\d{4})\b", raw_text.upper())
-    qnh = float(qnh_match.group(1)) if qnh_match else None
+    altimeter_match = re.search(r"\bA(\d{4})\b", raw_text.upper())
+    qnh = float(qnh_match.group(1)) if qnh_match else (
+        float(altimeter_match.group(1)) / 100 * 33.8638866667 if altimeter_match else None
+    )
 
     wx_matches = re.findall(r"\b(?:\+|-|VC)?(?:TS|RA|DZ|FG|BR|SH|GR)+\b", raw_text.upper())
     wx = " ".join(wx_matches) if wx_matches else ""
 
     oktas_map = {"SKC": 0, "CAVOK": 0, "FEW": 2, "SCT": 4, "BKN": 6, "OVC": 8}
-    oktas = 0
+    oktas = None
     for code, val in oktas_map.items():
         if re.search(rf"\b{code}", raw_text.upper()):
-            oktas = max(oktas, val)
+            oktas = max(oktas or 0, val)
 
     return {
         "obs_date": default_date,

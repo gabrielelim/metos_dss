@@ -2,78 +2,153 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pandas as pd
 
-from metos.dashboard.app import FORM_737_STATIONS, render_main_section, render_metar_plot
+from metos.dashboard.app import (
+    FORM_737_STATIONS,
+    filter_station_dropdown,
+    handle_data_entry,
+    render_main_section,
+    render_technologist_entry,
+)
+from metos.ingestion.storage import METAR_TABLE_SQL
 
 
-class MetarPlotTests(unittest.TestCase):
+class ObservationDashboardTests(unittest.TestCase):
     def setUp(self):
         self.station = next(item for item in FORM_737_STATIONS if item["icao"] == "HKNW")
-        self.reports = pd.DataFrame(
-            [
-                {
-                    "observation_time_utc": "2026-12-04T11:30:00+00:00",
-                    "temperature_c": 24.0,
-                    "dewpoint_c": 13.0,
-                    "wind_speed_kt": None,
-                },
-                {
-                    "observation_time_utc": "2026-12-04T11:45:00+00:00",
-                    "temperature_c": 25.0,
-                    "dewpoint_c": 14.0,
-                    "wind_speed_kt": 10.0,
-                },
-            ]
-        )
+        self.reports = pd.DataFrame([
+            {
+                "icao_code": "HKNW", "observation_time_utc": "2026-12-04T11:30:00+00:00",
+                "temperature_c": 24.0, "dewpoint_c": 13.0, "wind_speed_kt": None,
+                "wind_direction_deg": None, "pressure_hpa": 29.92,
+                "source": "IEM ASOS/METAR", "raw_metar": "report", "present_weather": "",
+            },
+            {
+                "icao_code": "HKNW", "observation_time_utc": "2026-12-04T11:45:00+00:00",
+                "temperature_c": 25.0, "dewpoint_c": 14.0, "wind_speed_kt": 10.0,
+                "wind_direction_deg": 90, "pressure_hpa": 1014.0,
+                "source": "Technologist METAR", "raw_metar": "report", "present_weather": "",
+            },
+        ])
 
-    def test_plot_uses_report_timestamps_and_values_without_hourly_aggregation(self):
-        graph = render_metar_plot(self.station, "2026-12-04", self.reports).children[1]
-        traces = graph.figure.data
-        self.assertEqual(list(traces[0].x), self.reports["observation_time_utc"].tolist())
-        self.assertEqual(list(traces[0].y), [24.0, 25.0])
-        self.assertEqual(list(traces[1].y), [13.0, 14.0])
-        self.assertTrue(pd.isna(traces[2].y[0]))
-        self.assertEqual(traces[2].y[1], 10.0)
-
-    def test_empty_reports_show_message(self):
-        component = render_metar_plot(self.station, "2026-12-04", pd.DataFrame())
-        self.assertIn("No imported METAR", component.children[1].children)
-
+    @patch("metos.dashboard.app.fetch_synop_observations")
     @patch("metos.dashboard.app.fetch_date_observations", return_value=pd.DataFrame())
     @patch("metos.dashboard.app.fetch_metar_observations")
-    def test_meteogram_fetches_selected_station_and_date(self, fetch_metars, _fetch_synoptic):
+    def test_selected_metar_plots_actual_times_dewpoint_and_qnh(
+        self, fetch_metars, fetch_manual, fetch_synop,
+    ):
         fetch_metars.return_value = self.reports
-        component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0)
+        component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0, "METAR")
         fetch_metars.assert_called_once_with("2026-12-04", "HKNW")
-        self.assertEqual(list(component.children[0].children[1].figure.data[0].y), [24.0, 25.0])
+        fetch_manual.assert_not_called()
+        fetch_synop.assert_not_called()
+        traces = component.children[0].children[1].figure.data
+        self.assertEqual(list(traces[0].y), [24, 25])
+        self.assertEqual(list(traces[1].y), [13, 14])
+        self.assertEqual(traces[0].x[0].minute, 30)
+        self.assertAlmostEqual(traces[3].y[0], 1013.207, places=2)
+        self.assertEqual(traces[3].y[1], 1014)
 
-    def test_meteogram_plots_rows_from_database(self):
+    @patch("metos.dashboard.app.fetch_metar_observations")
+    @patch("metos.dashboard.app.fetch_date_observations")
+    @patch("metos.dashboard.app.fetch_synop_observations")
+    def test_synop_keeps_imported_and_manual_reports_distinct(
+        self, fetch_synop, fetch_manual, fetch_metars,
+    ):
+        fetch_synop.return_value = pd.DataFrame([{
+            "icao_code": None, "wmo_station_id": "63742",
+            "observation_time_utc": "2026-12-04T12:15:00+00:00",
+            "temperature_c": 22.0, "dewpoint_c": 12.0, "wind_speed_kt": 4.0,
+            "pressure_hpa": 850.0, "sea_level_pressure_hpa": 1014.0,
+            "raw_synop": None, "present_weather": "",
+        }])
+        fetch_manual.return_value = pd.DataFrame([{
+            "icao_code": "HKNW", "obs_date": "2026-12-04", "obs_hour_utc": "1200",
+            "temp_dry_c": 24.0, "dewpoint_c": 14.0, "wind_speed_kt": 5.0,
+            "wind_dir_deg": 180, "pressure_hpa": 1015.0, "present_wx_code": "", "cloud_oktas": 2,
+        }])
+        component = render_main_section("aviation", "HKNW", "ALL", "2026-12-04", 0, "SYNOP")
+        fetch_synop.assert_called_once_with("2026-12-04", "HKNW", "63742")
+        fetch_metars.assert_not_called()
+        rows = component.children[-1].children[1].data
+        self.assertEqual([row["Source"] for row in rows], ["Form 737", "Imported SYNOP"])
+        self.assertEqual(rows[0]["QNH hPa"], "1015.0")
+        self.assertEqual(rows[1]["QNH hPa"], "—")
+        self.assertEqual(rows[1]["Station pressure hPa"], "850.0")
+        self.assertEqual(rows[1]["Sea-level pressure hPa"], "1014.0")
+        self.assertEqual(rows[1]["Dewpoint °C"], "12.0")
+
+    def test_metar_data_can_be_rendered_from_database(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "metar.sqlite"
             with sqlite3.connect(path) as conn:
+                conn.execute(METAR_TABLE_SQL)
                 conn.execute(
-                    """CREATE TABLE kmd_metar_obs (
-                        icao_code TEXT, observation_time_utc TEXT, raw_metar TEXT,
-                        temperature_c REAL, dewpoint_c REAL, wind_direction_deg REAL,
-                        wind_speed_kt REAL, pressure_hpa REAL, visibility_km REAL,
-                        cloud_amount TEXT, present_weather TEXT
-                    )"""
+                    """INSERT INTO kmd_metar_obs
+                       (icao_code, observation_time_utc, raw_metar, temperature_c,
+                        dewpoint_c, wind_direction_deg, wind_speed_kt)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    ("HKNW", "2026-12-04T11:30:00+00:00", "report", 24, 13, 90, 8),
                 )
-                conn.execute(
-                    "INSERT INTO kmd_metar_obs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    ("HKNW", "2026-12-04T11:30:00+00:00", "report",
-                     24.0, 13.0, 90, 8.0, None, None, "", ""),
-                )
-            with patch("metos.dashboard.app.fetch_date_observations", return_value=pd.DataFrame()), \
-                 patch("metos.ingestion.storage.get_connection",
+            with patch("metos.ingestion.storage.get_connection",
                        side_effect=lambda: (sqlite3.connect(path), "sqlite")):
                 component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0)
             trace = component.children[0].children[1].figure.data[0]
-            self.assertEqual(list(trace.x), ["2026-12-04T11:30:00+00:00"])
+            self.assertEqual(trace.x[0].minute, 30)
             self.assertEqual(list(trace.y), [24.0])
+
+    @patch("metos.dashboard.app.fetch_metar_observations", return_value=pd.DataFrame())
+    def test_empty_source_is_explicit(self, _fetch):
+        component = render_main_section("aviation", "HKNW", "ALL", "2026-12-04", 0)
+        self.assertIn("No METAR observations", component.children[1].children)
+
+    def test_entry_only_shows_in_technologist_section(self):
+        session = {"username": "tech", "role": "technologist"}
+        self.assertIsNone(render_technologist_entry(session, "meteograms", "HKNW"))
+        panel = render_technologist_entry(session, "technologist", "HKNW")
+        self.assertIn("Technologist Synoptic", panel.children[0].children[0].children)
+        prompt = render_technologist_entry(None, "technologist", "HKNW")
+        self.assertIn("Sign in", prompt.children[1].children)
+
+    def test_region_change_updates_invalid_station_selection(self):
+        options, selected = filter_station_dropdown("COASTAL", "HKNW")
+        self.assertEqual(selected, options[0]["value"])
+
+    @patch("metos.dashboard.app.save_observation")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="submit-obs-btn"))
+    def test_inserting_form_does_not_save_without_click(self, save):
+        handle_data_entry(
+            0, 0, {"role": "technologist"}, 0, "2026-12-05", "HKNA", "1200",
+            None, None, None, None, None, None, "", None,
+        )
+        save.assert_not_called()
+
+    @patch("metos.dashboard.app.save_metar_observations")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="submit-metar-btn"))
+    def test_pasted_metar_saves_selected_date_and_actual_minute(self, save):
+        handle_data_entry(
+            0, 1, {"role": "technologist"}, 0, "2026-12-05", "HKNA", "1200",
+            None, None, None, None, None, None, "", "HKNA 051230Z 09008KT 24/14 Q1015",
+        )
+        record = save.call_args.args[0][0]
+        self.assertEqual(record[1], "2026-12-05T12:30:00+00:00")
+        self.assertEqual(record[4], 14)
+        self.assertEqual(record[7], 1015)
+
+    @patch("metos.dashboard.app.save_metar_observations")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="submit-metar-btn"))
+    def test_invalid_metar_batch_does_not_save_any_reports(self, save):
+        _, message = handle_data_entry(
+            0, 1, {"role": "technologist"}, 0, "2026-12-05", "HKNA", "1200",
+            None, None, None, None, None, None, "",
+            "HKNA 051230Z 09008KT 24/14 Q1015\nHKNA 061230Z 09008KT 24/14 Q1015",
+        )
+        self.assertIn("must match", message)
+        save.assert_not_called()
 
 
 if __name__ == "__main__":
