@@ -9,26 +9,52 @@ Meteograms and Aviation show the selected source's temperature, dewpoint, wind
 and pressure at each report's actual UTC time. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
 station pressure and sea-level pressure are not labelled as QNH. The
-Forecasters Desk uses the same source selector for its station matrix. Hydromet
-rainfall remains an illustrative weather-code proxy, not measured precipitation;
-Climate Analysis remains illustrative. Observation views refresh every minute
-while the page is open.
+Forecasters Desk uses the same source selector for its station matrix. The
+Hydromet weather-code monitor is illustrative, not measured precipitation;
+measured rainfall and water levels appear in a separate Hydromet tab. Climate
+Analysis remains illustrative. Observation views refresh every minute while
+the page is open.
 
 ## Hydromet station and basin database
 
-From the repository root, install the project and run:
+Install the project and run the dashboard from the repository root. Opening
+Hydromet automatically initializes its catalogue and imports `Year2026.csv`
+once per database. `DB_DSN` selects PostgreSQL; otherwise the local SQLite
+database is `data/metos_form737.db`. The database user needs permission to
+create tables and read, insert, update and delete hydromet records. On a
+shared deployment, use persistent PostgreSQL storage and backups.
+
+The **Rainfall & water level** tab lets users select a catalogue station and
+the UTC date in the top bar, view daily rainfall and water-level readings,
+and enter observations. Water levels are in metres relative to the required
+user-supplied gauge reference or datum and have an HH:MM UTC observation time.
+No water-level data is supplied initially. One rainfall value per station and
+date, and one water-level value per station and time, are allowed; duplicates
+are rejected, not overwritten.
+
+The CSV is interpreted as millimetres of daily rainfall: `Day1` is 1 January
+2026; empty cells, `-`, and `9999` are missing. Zeros are valid values. CSV
+and dashboard stations remain separate records, even when names match.
+The source is stored with each observation; no observation time or rainfall
+accumulation window is inferred for the CSV beyond its stated day.
+
+Hydrologist sign-in and a server session are required for entry. Set a strong,
+random `METOS_SESSION_SECRET` in the dashboard environment, shared by all
+workers and kept out of Git; users must sign in again after it is configured
+or changed. Without it, viewing works but saving is disabled. Use HTTPS and
+replace the prototype default passwords before any shared deployment. Other
+existing dashboard actions still use prototype browser-side authorization.
+
+To explicitly refresh after changing the CSV or basin files, run:
 
 ```sh
-python -m pip install .
 python -m metos.ingestion.hydromet
 ```
 
-This builds `hydromet_stations` and `hydromet_station_basins` in the same
-database as the dashboard (`DB_DSN` for PostgreSQL, otherwise
-`data/metos_form737.db` for SQLite). The database user needs permission to
-create, delete and insert into these two tables. **Each run replaces their
-contents** in a transaction; observation tables are not changed. The import
-does not update the existing Hydromet dashboard.
+The refresh replaces generated basin mappings, updates station metadata, and
+imports missing CSV rainfall records without overwriting existing observations.
+Stations removed from the inputs are retained so existing observations are not
+deleted. It does not update existing rainfall values from the CSV.
 
 The catalogue includes named stations and WGS84 coordinates from
 `data/Year2026.csv` and the Form 737 dashboard stations as separate records.

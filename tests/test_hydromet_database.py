@@ -73,8 +73,9 @@ class HydrometDatabaseTests(unittest.TestCase):
         self.addCleanup(conn.close)
         station = ("rainfall_csv", "A", "A", None, None, 0, 0, "CSV")
         rebuild(conn, "sqlite", [station], [])
+        feature = ("Yala", "1FA", None, "Yala.shp", box(-1, -1, 1, 1))
         with self.assertRaises(sqlite3.IntegrityError):
-            rebuild(conn, "sqlite", [station, station], [])
+            rebuild(conn, "sqlite", [station], [feature, feature])
         self.assertEqual(conn.execute("SELECT name FROM hydromet_stations").fetchall(), [("A",)])
 
 

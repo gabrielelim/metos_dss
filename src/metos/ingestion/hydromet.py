@@ -8,6 +8,11 @@ from pathlib import Path
 import shapefile
 from shapely.geometry import Point, shape
 
+from metos.ingestion.hydromet_observations import (
+    create_observation_tables,
+    insert_rainfall,
+    read_rainfall,
+)
 from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.storage import get_connection
 
@@ -95,41 +100,85 @@ def station_matches(station, features):
 
 
 def rebuild(conn, dialect, stations, features):
-    """Replace the generated catalogue atomically, leaving observation tables untouched."""
+    """Refresh station metadata and generated mappings without deleting station records."""
+    with conn:
+        return _rebuild(conn.cursor(), dialect, stations, features)
+
+
+def _rebuild(cursor, dialect, stations, features):
     placeholder = "%s" if dialect == "postgres" else "?"
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS hydromet_stations (
+            source TEXT NOT NULL, station_id TEXT NOT NULL, name TEXT NOT NULL,
+            icao_code TEXT, wmo TEXT, latitude DOUBLE PRECISION, longitude DOUBLE PRECISION,
+            coordinate_source TEXT, PRIMARY KEY (source, station_id)
+        )
+    """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS hydromet_station_basins (
+            station_source TEXT NOT NULL, station_id TEXT NOT NULL,
+            basin TEXT NOT NULL, subbasin_code TEXT NOT NULL,
+            subbasin_name TEXT, boundary_source TEXT NOT NULL,
+            PRIMARY KEY (station_source, station_id, basin, subbasin_code),
+            FOREIGN KEY (station_source, station_id)
+                REFERENCES hydromet_stations (source, station_id)
+        )
+    """)
+    cursor.execute("DELETE FROM hydromet_station_basins")
+    cursor.executemany(
+        f"""INSERT INTO hydromet_stations VALUES ({','.join([placeholder] * 8)})
+            ON CONFLICT (source, station_id) DO UPDATE SET
+                name = excluded.name, icao_code = excluded.icao_code, wmo = excluded.wmo,
+                latitude = excluded.latitude, longitude = excluded.longitude,
+                coordinate_source = excluded.coordinate_source""", stations
+    )
+    mappings = [
+        (station[0], station[1], *match)
+        for station in stations for match in station_matches(station, features)
+    ]
+    cursor.executemany(
+        f"INSERT INTO hydromet_station_basins VALUES ({','.join([placeholder] * 6)})",
+        mappings,
+    )
+    return mappings
+
+
+def initialize(conn, dialect, station_file, basin_dir, *, force=False):
+    """Run the initial import once per database, or explicitly refresh the catalogue."""
+    ph = "%s" if dialect == "postgres" else "?"
     with conn:
         cursor = conn.cursor()
+        if dialect == "postgres":
+            cursor.execute("SELECT pg_advisory_xact_lock(781920261)")
+        else:
+            cursor.execute("BEGIN IMMEDIATE")
         cursor.execute("""
-            CREATE TABLE IF NOT EXISTS hydromet_stations (
-                source TEXT NOT NULL, station_id TEXT NOT NULL, name TEXT NOT NULL,
-                icao_code TEXT, wmo TEXT, latitude DOUBLE PRECISION, longitude DOUBLE PRECISION,
-                coordinate_source TEXT, PRIMARY KEY (source, station_id)
+            CREATE TABLE IF NOT EXISTS hydromet_imports (
+                import_id TEXT PRIMARY KEY
             )
         """)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS hydromet_station_basins (
-                station_source TEXT NOT NULL, station_id TEXT NOT NULL,
-                basin TEXT NOT NULL, subbasin_code TEXT NOT NULL,
-                subbasin_name TEXT, boundary_source TEXT NOT NULL,
-                PRIMARY KEY (station_source, station_id, basin, subbasin_code),
-                FOREIGN KEY (station_source, station_id)
-                    REFERENCES hydromet_stations (source, station_id)
-            )
-        """)
-        cursor.execute("DELETE FROM hydromet_station_basins")
-        cursor.execute("DELETE FROM hydromet_stations")
-        cursor.executemany(
-            f"INSERT INTO hydromet_stations VALUES ({','.join([placeholder] * 8)})", stations
+        cursor.execute(
+            f"INSERT INTO hydromet_imports VALUES ({ph}) ON CONFLICT DO NOTHING",
+            ("initial-2026",),
         )
-        mappings = [
-            (station[0], station[1], *match)
-            for station in stations for match in station_matches(station, features)
-        ]
-        cursor.executemany(
-            f"INSERT INTO hydromet_station_basins VALUES ({','.join([placeholder] * 6)})",
-            mappings,
-        )
-    return mappings
+        if cursor.rowcount == 0 and not force:
+            return None
+        stations = load_stations(station_file)
+        features = load_boundaries(basin_dir)
+        observations = read_rainfall(station_file, 2026)
+        mappings = _rebuild(cursor, dialect, stations, features)
+        create_observation_tables(cursor)
+        imported, existing = insert_rainfall(cursor, dialect, observations)
+        mapped = len({(mapping[0], mapping[1]) for mapping in mappings})
+        return len(stations), mapped, len(mappings), imported, existing
+
+
+def initialize_default():
+    conn, dialect = get_connection()
+    try:
+        return initialize(conn, dialect, Path("data/Year2026.csv"), Path("BASINS"))
+    finally:
+        conn.close()
 
 
 def main():
@@ -137,16 +186,16 @@ def main():
     parser.add_argument("--stations", type=Path, default=Path("data/Year2026.csv"))
     parser.add_argument("--basins", type=Path, default=Path("BASINS"))
     args = parser.parse_args()
-    stations = load_stations(args.stations)
-    features = load_boundaries(args.basins)
     conn, dialect = get_connection()
     try:
-        mappings = rebuild(conn, dialect, stations, features)
+        total, mapped, matches, imported, existing = initialize(
+            conn, dialect, args.stations, args.basins, force=True
+        )
     finally:
         conn.close()
-    mapped = len({(mapping[0], mapping[1]) for mapping in mappings})
-    print(f"Imported {len(stations)} station records; {mapped} mapped, "
-          f"{len(stations) - mapped} unmapped; {len(mappings)} polygon matches.")
+    print(f"Imported {total} station records; {mapped} mapped, "
+          f"{total - mapped} unmapped; {matches} polygon matches.")
+    print(f"Imported {imported} daily rainfall observations; {existing} already existed.")
 
 
 if __name__ == "__main__":
