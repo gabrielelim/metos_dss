@@ -26,6 +26,9 @@ dependencies = [
     "pymetdecoder>=0.2.2,<0.3",
 ]
 
+[project.optional-dependencies]
+pywis = ["pywis-pubsub>=0.13.0,<0.14"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
