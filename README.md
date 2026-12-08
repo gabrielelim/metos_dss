@@ -14,6 +14,49 @@ rainfall remains an illustrative weather-code proxy, not measured precipitation;
 Climate Analysis remains illustrative. Observation views refresh every minute
 while the page is open.
 
+## Hydromet station and basin database
+
+From the repository root, install the project and run:
+
+```sh
+python -m pip install .
+python -m metos.ingestion.hydromet
+```
+
+This builds `hydromet_stations` and `hydromet_station_basins` in the same
+database as the dashboard (`DB_DSN` for PostgreSQL, otherwise
+`data/metos_form737.db` for SQLite). The database user needs permission to
+create, delete and insert into these two tables. **Each run replaces their
+contents** in a transaction; observation tables are not changed. The import
+does not update the existing Hydromet dashboard.
+
+The catalogue includes named stations and WGS84 coordinates from
+`data/Year2026.csv` and the Form 737 dashboard stations as separate records.
+Dashboard coordinates are copied only for case-insensitive exact-name matches
+and marked `unverified exact-name CSV match`; verify station identity and
+coordinates before operational use. Other dashboard stations have no
+coordinates. The pre-existing dashboard basin labels are not treated as verified
+spatial assignments.
+
+Point-in-polygon matches use the Tana, Mara and Yala shapefiles in `BASINS/`.
+Tana sub-basin codes are `BASIN_2`, Mara codes are `HYBAS_ID` (with names
+where supplied by the Upper Mara, Lower Mara and Talek layers), and Yala codes
+are `BASIN_1`. A Tana station inside the basin but outside its sub-basin
+polygons has an empty sub-basin code. A station on a shared boundary may have
+multiple matches. Stations outside the supplied polygons or without coordinates
+have no mapping; this does not imply they are outside every basin.
+
+For example, find mapped and unmapped stations with:
+
+```sql
+SELECT s.source, s.station_id, s.name, s.coordinate_source,
+       b.basin, b.subbasin_code, b.subbasin_name, b.boundary_source
+FROM hydromet_stations s
+LEFT JOIN hydromet_station_basins b
+  ON b.station_source = s.source AND b.station_id = s.station_id
+ORDER BY s.source, s.name, b.basin, b.subbasin_code;
+```
+
 Technologists sign in and use the separate Technologist Entry page. Manual Form
 737 observations appear under SYNOP; newly pasted METAR reports appear under
 METAR. The **Decode SYNOP** tab accepts one land report beginning with `AAXX`;
