@@ -9,10 +9,79 @@ Meteograms and Aviation show the selected source's temperature, dewpoint, wind
 and pressure at each report's actual UTC time. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
 station pressure and sea-level pressure are not labelled as QNH. The
-Forecasters Desk uses the same source selector for its station matrix. Hydromet
-rainfall remains an illustrative weather-code proxy, not measured precipitation;
-Climate Analysis remains illustrative. Observation views refresh every minute
-while the page is open.
+Forecasters Desk uses the same source selector for its station matrix. The
+Hydromet weather-code monitor is illustrative, not measured precipitation;
+measured rainfall and water levels appear in a separate Hydromet tab. Climate
+Analysis remains illustrative. Observation views refresh every minute while
+the page is open.
+
+## Hydromet station and basin database
+
+Install the project and run the dashboard from the repository root. Opening
+Hydromet automatically initializes its catalogue and imports `Year2026.csv`
+once per database. `DB_DSN` selects PostgreSQL; otherwise the local SQLite
+database is `data/metos_form737.db`. The database user needs permission to
+create tables and read, insert, update and delete hydromet records. On a
+shared deployment, use persistent PostgreSQL storage and backups.
+
+The **Rainfall & water level** tab lets users select a catalogue station and
+the UTC date in the top bar, view daily rainfall and water-level readings,
+and enter observations. Water levels are in metres relative to the required
+user-supplied gauge reference or datum and have an HH:MM UTC observation time.
+No water-level data is supplied initially. One rainfall value per station and
+date, and one water-level value per station and time, are allowed; duplicates
+are rejected, not overwritten.
+
+The CSV is interpreted as millimetres of daily rainfall: `Day1` is 1 January
+2026; empty cells, `-`, and `9999` are missing. Zeros are valid values. CSV
+and dashboard stations remain separate records, even when names match.
+The source is stored with each observation; no observation time or rainfall
+accumulation window is inferred for the CSV beyond its stated day.
+
+Hydrologist sign-in and a server session are required for entry. Set a strong,
+random `METOS_SESSION_SECRET` in the dashboard environment, shared by all
+workers and kept out of Git; users must sign in again after it is configured
+or changed. Without it, viewing works but saving is disabled. Use HTTPS and
+replace the prototype default passwords before any shared deployment. Other
+existing dashboard actions still use prototype browser-side authorization.
+
+To explicitly refresh after changing the CSV or basin files, run:
+
+```sh
+python -m metos.ingestion.hydromet
+```
+
+The refresh replaces generated basin mappings, updates station metadata, and
+imports missing CSV rainfall records without overwriting existing observations.
+Stations removed from the inputs are retained so existing observations are not
+deleted. It does not update existing rainfall values from the CSV.
+
+The catalogue includes named stations and WGS84 coordinates from
+`data/Year2026.csv` and the Form 737 dashboard stations as separate records.
+Dashboard coordinates are copied only for case-insensitive exact-name matches
+and marked `unverified exact-name CSV match`; verify station identity and
+coordinates before operational use. Other dashboard stations have no
+coordinates. The pre-existing dashboard basin labels are not treated as verified
+spatial assignments.
+
+Point-in-polygon matches use the Tana, Mara and Yala shapefiles in `BASINS/`.
+Tana sub-basin codes are `BASIN_2`, Mara codes are `HYBAS_ID` (with names
+where supplied by the Upper Mara, Lower Mara and Talek layers), and Yala codes
+are `BASIN_1`. A Tana station inside the basin but outside its sub-basin
+polygons has an empty sub-basin code. A station on a shared boundary may have
+multiple matches. Stations outside the supplied polygons or without coordinates
+have no mapping; this does not imply they are outside every basin.
+
+For example, find mapped and unmapped stations with:
+
+```sql
+SELECT s.source, s.station_id, s.name, s.coordinate_source,
+       b.basin, b.subbasin_code, b.subbasin_name, b.boundary_source
+FROM hydromet_stations s
+LEFT JOIN hydromet_station_basins b
+  ON b.station_source = s.source AND b.station_id = s.station_id
+ORDER BY s.source, s.name, b.basin, b.subbasin_code;
+```
 
 Technologists sign in and use the separate Technologist Entry page. Manual Form
 737 observations appear under SYNOP; newly pasted METAR reports appear under

@@ -1,3 +1,5 @@
+import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -6,17 +8,26 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, ctx, dash_table, dcc, html
+from flask import has_request_context, session as server_session
 from plotly.subplots import make_subplots
 
 from metos.auth.rbac import authenticate_user, register_user
 from metos.dashboard.observations import prepare_observations
 from metos.ingestion.stations import FORM_737_STATIONS
+from metos.ingestion.hydromet import initialize_default
+from metos.ingestion.hydromet_observations import (
+    fetch_basins as fetch_hydromet_basins,
+    fetch_observations as fetch_hydromet_observations,
+    list_stations as list_hydromet_stations,
+    save_observation as save_hydromet_observation,
+)
 from metos.ingestion.synop_decoder import SynopDecoder
 from metos.ingestion.storage import (
     SynopRepository,
     fetch_date_observations,
     fetch_metar_observations,
     fetch_synop_observations,
+    get_connection,
     parse_raw_metar,
     save_metar_observations,
     save_observation,
@@ -28,6 +39,8 @@ app = dash.Dash(
     suppress_callback_exceptions=True,
 )
 server = app.server
+server.secret_key = os.environ.get("METOS_SESSION_SECRET")
+server.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 
 REGIONS = ["ALL", *dict.fromkeys(station["region"] for station in FORM_737_STATIONS)]
 HOURS_LIST = [f"{hour:02d}00" for hour in range(24)]
@@ -987,7 +1000,11 @@ app.layout = html.Div(
                         "width": "100%",
                         "boxSizing": "border-box",
                     },
-                    children=[html.Div(id="tech-form-container"), html.Div(id="main-section-view")],
+                    children=[
+                        html.Div(id="tech-form-container"),
+                        html.Div(id="hydromet-workspace"),
+                        html.Div(id="main-section-view"),
+                    ],
                 ),
             ],
         ),
@@ -1194,6 +1211,182 @@ def render_technologist_entry(session, active_nav, selected_station):
 
 
 @app.callback(
+    Output("hydromet-workspace", "children"),
+    Input("active-nav-store", "data"),
+    Input("tech-session-store", "data"),
+)
+def render_hydromet_workspace(active_nav, session):
+    if active_nav != "hydromet":
+        return None
+    initialize_default()
+    stations = list_hydromet_stations()
+    options = [
+        {"label": f"{name} ({'rainfall CSV' if source == 'rainfall_csv' else station_id})",
+         "value": json.dumps([source, station_id])}
+        for source, station_id, name in stations
+    ]
+    return dcc.Tabs(value="monitor", children=[
+        dcc.Tab(label="Weather-code monitor", value="monitor", children=[
+            html.Div(id="hydromet-monitor"),
+        ]),
+        dcc.Tab(label="Rainfall & water level", value="measurements", children=[
+            html.Div(style={**CARD_STYLE, "marginTop": "16px"}, children=[
+                dcc.Store(id="hydromet-sync", data=0),
+                html.H4("Measured hydromet observations"),
+                html.P("Select a station and UTC date. CSV and dashboard stations are separate records."),
+                html.Label("Station", htmlFor="hydromet-station"),
+                dcc.Dropdown(id="hydromet-station", options=options,
+                             value=options[0]["value"] if options else None, clearable=False),
+                html.Div(id="hydromet-measurements"),
+                html.H4("Add an observation"),
+                html.P("Sign in as a hydrologist to save. Existing observations are not replaced."),
+                html.P(
+                    "Hydromet entry is disabled until METOS_SESSION_SECRET is configured."
+                    if not server.secret_key else ""
+                ),
+                dcc.RadioItems(
+                    id="hydromet-kind", value="rainfall",
+                    options=[{"label": "Daily rainfall (mm)", "value": "rainfall"},
+                             {"label": "Water level (m)", "value": "water_level"}],
+                ),
+                html.Label("Value", htmlFor="hydromet-value"),
+                dcc.Input(id="hydromet-value", type="number", debounce=True),
+                html.Div([
+                    html.Label("Water-level time (HH:MM UTC)", htmlFor="hydromet-time"),
+                    dcc.Input(id="hydromet-time", type="text", placeholder="12:00"),
+                    html.Label("Gauge reference / datum", htmlFor="hydromet-reference"),
+                    dcc.Input(id="hydromet-reference", type="text", maxLength=200),
+                ], style={"display": "flex", "gap": "10px", "alignItems": "center",
+                          "flexWrap": "wrap", "marginTop": "10px"}),
+                html.Button("Save observation", id="hydromet-save", n_clicks=0,
+                            style={"marginTop": "12px"}),
+                html.Div(id="hydromet-status", role="status"),
+            ]),
+        ]),
+    ])
+
+
+@app.callback(
+    Output("hydromet-monitor", "children"),
+    Input("station-selector", "value"),
+    Input("date-picker", "date"),
+    Input("db-sync-trigger", "data"),
+    Input("observation-source", "value"),
+    Input("observation-refresh", "n_intervals"),
+)
+def update_hydromet_monitor(icao, selected_date, _sync, source, _refresh):
+    icao = icao or "HKNA"
+    station = next((item for item in FORM_737_STATIONS if item["icao"] == icao), FORM_737_STATIONS[5])
+    if source == "METAR":
+        imported = fetch_metar_observations(selected_date, icao)
+        manual = pd.DataFrame()
+    else:
+        imported = fetch_synop_observations(selected_date, icao, f"63{station['wmo'].zfill(3)}")
+        manual = fetch_date_observations(selected_date)
+        if not manual.empty:
+            manual = manual[manual["icao_code"] == icao]
+    reports = prepare_observations(source, imported, manual, FORM_737_STATIONS)
+    frame = pd.DataFrame()
+    if not reports.empty:
+        frame = reports.assign(
+            obs_hour_utc=reports["observation_time_utc"].dt.strftime("%H00"),
+            present_wx_code=reports["present_weather"],
+        ).drop_duplicates("obs_hour_utc", keep="last").set_index("obs_hour_utc")
+    return render_hydromet(station, frame, selected_date)
+
+
+def parse_hydromet_station(value):
+    try:
+        station = json.loads(value)
+    except (TypeError, ValueError):
+        raise ValueError("Choose a station from the catalogue.") from None
+    if (not isinstance(station, list) or len(station) != 2 or
+            not all(isinstance(part, str) and part for part in station)):
+        raise ValueError("Choose a station from the catalogue.")
+    return station
+
+
+@app.callback(
+    Output("hydromet-measurements", "children"),
+    Input("hydromet-station", "value"),
+    Input("date-picker", "date"),
+    Input("hydromet-sync", "data"),
+)
+def show_hydromet_measurements(selected_station, selected_date, _sync):
+    if not selected_station:
+        return html.P("No station is available.")
+    try:
+        source, station_id = parse_hydromet_station(selected_station)
+        rain, levels = fetch_hydromet_observations(source, station_id, selected_date)
+    except ValueError as exc:
+        return html.P(str(exc))
+    basins = fetch_hydromet_basins(source, station_id)
+    basin_text = ", ".join(
+        f"{basin} / {name or code}" if code else basin for basin, code, name in basins
+    ) or "Unmapped"
+    rain_text = f"{rain[0]:g} mm ({rain[1]})" if rain else "No rainfall observation"
+    return html.Div([
+        html.P(f"Basin / sub-basin: {basin_text}"),
+        html.P(f"Daily rainfall: {rain_text}"),
+        html.P("Water levels:"),
+        html.Ul([
+            html.Li(f"{timestamp} · {value:g} m · {reference} · {origin}")
+            for timestamp, value, reference, origin in levels
+        ]) if levels else html.P("No water-level observations for this date."),
+        html.P("Dashboard station mappings use unverified exact-name CSV coordinate matches."
+               if source == "dashboard" else ""),
+    ])
+
+
+def hydromet_writer():
+    if not server.secret_key or not has_request_context():
+        return None
+    username = server_session.get("hydromet_user")
+    if not isinstance(username, str) or not username:
+        return None
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"SELECT 1 FROM metos_users WHERE username = {ph} AND role = {ph} AND is_active = 1",
+            (username, "hydrologist"),
+        )
+        return username if cursor.fetchone() else None
+    finally:
+        conn.close()
+
+
+@app.callback(
+    Output("hydromet-status", "children"),
+    Output("hydromet-sync", "data"),
+    Input("hydromet-save", "n_clicks"),
+    State("hydromet-station", "value"),
+    State("date-picker", "date"),
+    State("hydromet-kind", "value"),
+    State("hydromet-value", "value"),
+    State("hydromet-time", "value"),
+    State("hydromet-reference", "value"),
+    State("hydromet-sync", "data"),
+    prevent_initial_call=True,
+)
+def save_hydromet_entry(clicks, station, day, kind, value, clock, reference, sync):
+    if not clicks:
+        return dash.no_update, dash.no_update
+    username = hydromet_writer()
+    if not username:
+        return "Sign in as a hydrologist; METOS_SESSION_SECRET must be configured.", dash.no_update
+    try:
+        source, station_id = parse_hydromet_station(station)
+        saved = save_hydromet_observation(source, station_id, kind, day, value, clock, reference, username)
+    except ValueError as exc:
+        return str(exc), dash.no_update
+    if not saved:
+        return "An observation already exists for that station and date/time; nothing was replaced.", dash.no_update
+    return "Observation saved.", (sync or 0) + 1
+
+
+@app.callback(
     Output("auth-modal-backdrop", "style"),
     Input("open-auth-modal-btn", "n_clicks"),
     Input("close-auth-modal-btn", "n_clicks"),
@@ -1248,6 +1441,10 @@ def process_modal_auth(
     if ctx.triggered_id == "modal-signin-submit":
         session = authenticate_user(signin_user, signin_pass)
         if session and session.get("role") in {"technologist", "hydrologist"}:
+            if has_request_context() and server.secret_key:
+                server_session.clear()
+                if session["role"] == "hydrologist":
+                    server_session["hydromet_user"] = session["username"]
             return session, "", base_style
         return (
             dash.no_update,
@@ -1290,6 +1487,8 @@ def update_topbar_auth_button(session):
     prevent_initial_call=True,
 )
 def handle_tech_signout(clicks):
+    if clicks and has_request_context() and server.secret_key:
+        server_session.clear()
     return None if clicks else dash.no_update
 
 
@@ -1463,7 +1662,7 @@ def filter_station_dropdown(selected_region, selected_station):
 def render_main_section(
     active_nav, icao, selected_region, selected_date, _sync, source="METAR", _refresh=0,
 ):
-    if active_nav == "technologist":
+    if active_nav in ("technologist", "hydromet"):
         return None
     icao = icao or "HKNA"
     station = next(
@@ -1486,14 +1685,6 @@ def render_main_section(
     reports = prepare_observations(source, imported, manual, FORM_737_STATIONS)
     if active_nav in ("meteograms", "aviation"):
         return render_observations(station, selected_date, source, reports, active_nav == "aviation")
-    if active_nav == "hydromet":
-        frame = pd.DataFrame()
-        if not reports.empty:
-            frame = reports.assign(
-                obs_hour_utc=reports["observation_time_utc"].dt.strftime("%H00"),
-                present_wx_code=reports["present_weather"],
-            ).drop_duplicates("obs_hour_utc", keep="last").set_index("obs_hour_utc")
-        return render_hydromet(station, frame, selected_date)
     if active_nav == "forecasters":
         return render_forecasters(station, selected_region, selected_date, source, reports)
     return render_climate(station)

@@ -140,8 +140,10 @@ there are not yet versioned database migrations or a separate station catalogue.
    data out of commits.
 - User-management helpers exist in the auth module but are not surfaced in the
    current dashboard.
-- Hydromet rainfall values and monthly climate series are illustrative
-   placeholders, not measured or verified products. Flight categories are a
+- The Hydromet weather-code monitor and monthly climate series are illustrative
+   placeholders, not measured or verified products. The separate Hydromet
+   measurements tab contains imported and manually entered values, which also
+   require quality control. Flight categories are a
    simplified weather-code heuristic, not official aviation minima assessments.
 - The METAR parser is a lightweight pattern-based parser, not a complete METAR
   specification implementation. Validate it against representative bulletins
