@@ -11,8 +11,10 @@ from metos.dashboard.app import (
     FORM_737_STATIONS,
     filter_station_dropdown,
     handle_data_entry,
+    process_modal_auth,
     render_main_section,
     render_technologist_entry,
+    switch_sidebar_nav,
 )
 from metos.ingestion.storage import METAR_TABLE_SQL
 
@@ -113,6 +115,27 @@ class ObservationDashboardTests(unittest.TestCase):
         self.assertIn("Technologist Synoptic", panel.children[0].children[0].children)
         prompt = render_technologist_entry(None, "technologist", "HKNW")
         self.assertIn("Sign in", prompt.children[1].children)
+
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
+    def test_hydrologist_sidebar_is_limited_to_hydromet(self):
+        active, buttons, title = switch_sidebar_nav(
+            0, 0, 0, 0, 0, 0,
+            {"username": "hydro", "role": "hydrologist"},
+            "meteograms",
+        )
+        self.assertEqual(active, "hydromet")
+        self.assertEqual(len(buttons), 1)
+        self.assertIn("Hydromet", title)
+
+    @patch("metos.dashboard.app.authenticate_user")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="modal-signin-submit"))
+    def test_hydrologist_sign_in_is_accepted(self, authenticate):
+        authenticate.return_value = {"username": "hydro", "role": "hydrologist"}
+        session, feedback, _style = process_modal_auth(
+            1, 0, "hydro", "Hydro@2026", None, None, None, None
+        )
+        self.assertEqual(session["role"], "hydrologist")
+        self.assertEqual(feedback, "")
 
     def test_region_change_updates_invalid_station_selection(self):
         options, selected = filter_station_dropdown("COASTAL", "HKNW")

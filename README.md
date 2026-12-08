@@ -2,6 +2,8 @@
 
 ## Dashboard observations
 
+The prototype includes a hydrologist account: `hydro_user` / `Hydro@2026`.
+
 Select a UTC date, region, station, and observation source (METAR or SYNOP).
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
 and pressure at each report's actual UTC time. Imported SYNOP and manual Form

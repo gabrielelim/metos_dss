@@ -1145,10 +1145,11 @@ app.layout = html.Div(
     Input("nav-forecasters", "n_clicks"),
     Input("nav-climate", "n_clicks"),
     Input("nav-technologist", "n_clicks"),
+    Input("tech-session-store", "data"),
     State("active-nav-store", "data"),
 )
 def switch_sidebar_nav(
-    _meteograms, _aviation, _hydromet, _forecasters, _climate, _technologist, _current_nav
+    _meteograms, _aviation, _hydromet, _forecasters, _climate, _technologist, session, _current_nav
 ):
     nav_map = {
         "nav-meteograms": ("meteograms", "Home · Station Meteograms"),
@@ -1158,6 +1159,11 @@ def switch_sidebar_nav(
         "nav-climate": ("climate", "Climate Analysis · Monthly Normals"),
         "nav-technologist": ("technologist", "Technologist · Form 737 Entry"),
     }
+    if session and session.get("role") == "hydrologist":
+        active, title = "hydromet", "Hydromet · Basin Rainfall"
+        buttons = [nav_button("Hydromet", "💧", "nav-hydromet", True)]
+        return active, buttons, title
+
     active, title = nav_map.get(ctx.triggered_id, ("meteograms", "Home · Station Meteograms"))
     buttons = [
         nav_button("Meteograms (Home)", "📈", "nav-meteograms", active == "meteograms"),
@@ -1241,7 +1247,7 @@ def process_modal_auth(
         return dash.no_update, message, {**base_style, "color": color}
     if ctx.triggered_id == "modal-signin-submit":
         session = authenticate_user(signin_user, signin_pass)
-        if session and session.get("role") == "technologist":
+        if session and session.get("role") in {"technologist", "hydrologist"}:
             return session, "", base_style
         return (
             dash.no_update,

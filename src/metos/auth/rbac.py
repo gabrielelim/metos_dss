@@ -18,8 +18,8 @@ ROLE_PERMISSIONS = {
         "can_fill_form": False,
         "can_admin_system": False,
     },
-    "meteorologist": {
-        "label": "Meteorologists Team",
+    "hydrologist": {
+        "label": "Hydrologists Team",
         "badge_color": "#7c3aed",
         "can_fill_form": False,
         "can_admin_system": False,
@@ -35,6 +35,7 @@ ROLE_PERMISSIONS = {
 DEFAULT_USERS = [
     ("tech_user", "KMD Instrumentation & AWS Technologist", "Tech@2026", "technologist"),
     ("forecaster_user", "Central Forecast Office (CFO)", "Forecast@2026", "forecaster"),
+    ("hydro_user", "KMD Hydromet Team", "Hydro@2026", "hydrologist"),
     ("it_user", "KMD IT & GTS Administrator", "Admin@2026", "it_admin"),
 ]
 
@@ -55,17 +56,22 @@ def init_users_table():
     with conn:
         cur = conn.cursor()
         cur.execute(create_sql)
-        cur.execute("SELECT COUNT(*) FROM metos_users;")
-        count = cur.fetchone()[0]
-        if count == 0:
-            now_iso = datetime.now(UTC).isoformat()
-            insert_sql = """
-                INSERT INTO metos_users (username, full_name, password_hash, role, is_active, created_at)
-                VALUES (%s, %s, %s, %s, 1, %s);
-            """
-            if dialect == "sqlite":
-                insert_sql = insert_sql.replace("%s", "?")
-            for uname, fname, raw_pw, role in DEFAULT_USERS:
+        cur.execute("UPDATE metos_users SET role = 'hydrologist' WHERE role = 'meteorologist';")
+        now_iso = datetime.now(UTC).isoformat()
+        insert_sql = """
+            INSERT INTO metos_users (username, full_name, password_hash, role, is_active, created_at)
+            VALUES (%s, %s, %s, %s, 1, %s);
+        """
+        if dialect == "sqlite":
+            insert_sql = insert_sql.replace("%s", "?")
+        for uname, fname, raw_pw, role in DEFAULT_USERS:
+            cur.execute(
+                "SELECT 1 FROM metos_users WHERE username = %s;"
+                if dialect == "postgres"
+                else "SELECT 1 FROM metos_users WHERE username = ?;",
+                (uname,),
+            )
+            if cur.fetchone() is None:
                 cur.execute(
                     insert_sql, (uname, fname, generate_password_hash(raw_pw), role, now_iso)
                 )
@@ -103,7 +109,7 @@ def register_user(
     password: str | None,
     role: str | None,
 ) -> tuple[bool, str]:
-    """Register a technologist or read-only meteorologist account."""
+    """Register a technologist or read-only hydrologist account."""
     normalized_username = (username or "").strip().lower()
     normalized_name = (full_name or "").strip()
     raw_password = password or ""
@@ -114,8 +120,8 @@ def register_user(
         return False, "Username must be 64 characters or fewer."
     if len(raw_password) < 12:
         return False, "Password must be at least 12 characters."
-    if role not in {"technologist", "meteorologist"}:
-        return False, "Self-registration is limited to Technologist or Meteorologist roles."
+    if role not in {"technologist"}:
+        return False, "Self-registration is limited to Technologist roles."
 
     init_users_table()
     conn, dialect = get_connection()
