@@ -10,7 +10,7 @@ import eccodes
 from metos.ingestion import wis2_synop
 
 
-def bufr_fixture(compressed):
+def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
     handle = eccodes.codes_bufr_new_from_samples("BUFR4")
     try:
         eccodes.codes_set(handle, "numberOfSubsets", 3)
@@ -21,7 +21,7 @@ def bufr_fixture(compressed):
         )
         values = {
             "blockNumber": [63, 63, 60],
-            "stationNumber": [740, 741, 351],
+            "stationNumber": list(station_numbers),
             "year": [2026, 2026, 2026],
             "month": [12, 12, 12],
             "day": [6, 6, 6],
