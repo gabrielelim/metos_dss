@@ -612,6 +612,13 @@ def render_hydromet(station, frame, selected_date):
                         "#0284c7",
                     ),
                     build_kpi_card(
+                        "Reference station",
+                        station["name"],
+                        f"{station['icao']} · WMO {station['wmo']} · {station['region']} · "
+                        f"{station['elev_ft']:,} ft",
+                        "#1d4ed8",
+                    ),
+                    build_kpi_card(
                         "24h estimated rain",
                         f"{cumulative[-1]:.1f} mm",
                         "Weather-code proxy, not gauge data",
