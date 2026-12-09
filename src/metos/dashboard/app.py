@@ -1423,7 +1423,8 @@ def basin_monitor_layout():
         html.Div([
             html.Div([
                 html.H3("Basin rainfall & river monitoring", style={"margin": "0 0 4px"}),
-                html.P("Select a catchment and UTC date to review the available observations.",
+                html.P("Select a catchment and UTC date to review areal rainfall, river stage, "
+                       "discharge, and Copilot products.",
                        style={"margin": 0, "fontSize": "12px", "color": THEME["text_muted"]}),
             ]),
             html.Div([
@@ -1441,9 +1442,42 @@ def basin_monitor_layout():
         html.Div([
             html.Div([
                 html.H4("Basin rainfall & gauge network", style={"margin": "0 0 6px"}),
-                html.P("Select a basin or station on the map.",
+                html.P("Click any basin polygon or station marker on the map to filter.",
                        style={"margin": 0, "fontSize": "12px", "color": THEME["text_muted"]}),
                 dcc.Graph(id="basin-map"),
+                html.Div(
+                    style={"marginTop": "14px", "paddingTop": "12px",
+                           "borderTop": f"1px solid {THEME['border']}"},
+                    children=[
+                        html.Div(
+                            style={"display": "flex", "justifyContent": "space-between",
+                                   "alignItems": "center", "marginBottom": "8px",
+                                   "flexWrap": "wrap", "gap": "8px"},
+                            children=[
+                                html.Strong("MetOS Hydromet Copilot & Product Generator",
+                                            style={"fontSize": "13px"}),
+                                html.Div(style={"display": "flex", "gap": "6px"}, children=[
+                                    html.Button("Generate Basin Bulletin", id="cp-basin-bulletin",
+                                                n_clicks=0, style={"fontSize": "11px", "padding": "5px 10px", "borderRadius": "6px",
+                                   "border": f"1px solid {THEME['border']}", "backgroundColor": "#0284c7", "color": "white", "cursor": "pointer"}),
+                                    html.Button("Rank All Basins", id="cp-basin-rank",
+                                                n_clicks=0, style={"fontSize": "11px", "padding": "5px 10px", "borderRadius": "6px",
+                                   "border": f"1px solid {THEME['border']}", "backgroundColor": "#ffffff", "cursor": "pointer"}),
+                                    html.Button("Audit Gauge Coverage", id="cp-basin-audit",
+                                                n_clicks=0, style={"fontSize": "11px", "padding": "5px 10px", "borderRadius": "6px",
+                                   "border": f"1px solid {THEME['border']}", "backgroundColor": "#ffffff", "cursor": "pointer"}),
+                                ]),
+                            ],
+                        ),
+                        dcc.Markdown(
+                            id="hydromet-copilot-output",
+                            style={"backgroundColor": "#f8fafc",
+                                   "border": f"1px solid {THEME['border']}",
+                                   "borderRadius": "8px", "padding": "10px 12px",
+                                   "fontSize": "12px", "lineHeight": "1.55"},
+                        ),
+                    ],
+                ),
             ], style={**CARD_STYLE, "flex": "11 1 540px", "minWidth": 0}),
             html.Div([
                 html.Details(open=True, children=[
@@ -1464,7 +1498,8 @@ def basin_monitor_layout():
                         html.Button("Save hourly rainfall", id="basin-save", n_clicks=0),
                         html.Button("Sync DB", id="basin-sync", n_clicks=0),
                         html.Button("Sync IMERG · Earthdata", id="basin-imerg-sync", n_clicks=0),
-                    ], style={"display": "flex", "gap": "10px", "marginTop": "12px"}),
+                    ], style={"display": "flex", "gap": "10px", "marginTop": "12px",
+                              "flexWrap": "wrap"}),
                     html.P("TAHMO synchronization is not configured."),
                 ]),
                 html.Details(children=[
@@ -1482,7 +1517,9 @@ def basin_monitor_layout():
                     html.Button("Save Tana discharge", id="tana-discharge-save", n_clicks=0,
                                 style={"marginTop": "12px"}),
                 ], style={"marginTop": "16px"}),
-                html.Div(id="basin-status", role="status"),
+                html.Div(id="basin-status", role="status",
+                         style={"marginTop": "8px", "fontSize": "12px", "fontWeight": "600",
+                                "color": THEME["teal"]}),
                 dcc.Graph(id="basin-hyetograph"),
                 html.Details(children=[
                     html.Summary("NASA GPM IMERG Early · 3-hourly"),
