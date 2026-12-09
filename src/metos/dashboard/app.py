@@ -1217,14 +1217,29 @@ def render_technologist_entry(session, active_nav, selected_station):
 def basin_monitor_layout():
     return html.Div([
         dcc.Store(id="basin-refresh", data=0),
+        html.Div([
+            html.Div([
+                html.H3("Basin rainfall & river monitoring", style={"margin": "0 0 4px"}),
+                html.P("Select a catchment and UTC date to review the available observations.",
+                       style={"margin": 0, "fontSize": "12px", "color": THEME["text_muted"]}),
+            ]),
+            html.Div([
+                html.Label("Active basin", htmlFor="basin-selector",
+                           style={"fontSize": "12px", "fontWeight": "600"}),
+                dcc.Dropdown(id="basin-selector",
+                             options=[{"label": x, "value": x} for x in ("Mara", "Tana", "Yala")],
+                             value="Tana", clearable=False),
+            ], style={"width": "230px", "maxWidth": "100%"}),
+        ], style={**CARD_STYLE, "display": "flex", "justifyContent": "space-between",
+                  "alignItems": "center", "gap": "12px", "flexWrap": "wrap",
+                  "marginTop": "16px"}),
         html.Div(id="basin-kpis", style={"display": "flex", "gap": "14px", "flexWrap": "wrap",
                                          "marginTop": "16px"}),
         html.Div([
             html.Div([
-                html.Label("River basin"),
-                dcc.Dropdown(id="basin-selector",
-                             options=[{"label": x, "value": x} for x in ("Mara", "Tana", "Yala")],
-                             value="Tana", clearable=False),
+                html.H4("Basin rainfall & gauge network", style={"margin": "0 0 6px"}),
+                html.P("Select a basin or station on the map.",
+                       style={"margin": 0, "fontSize": "12px", "color": THEME["text_muted"]}),
                 dcc.Graph(id="basin-map"),
             ], style={**CARD_STYLE, "flex": "11 1 540px", "minWidth": 0}),
             html.Div([
@@ -1380,15 +1395,19 @@ def update_basin_monitor(selected, day, _sync, _timer):
              else "NORMAL")
     partial = basin["complete"] < len(basin["gauges"]) or any(v is None for v in basin["hourly"])
     detail = "Incomplete gauge coverage / hours" if partial else "All gauges report 24 hours"
+    if basin["peak"] is not None:
+        detail += f" · peak gauge {basin['peak']:.1f} mm"
     cards = [
         build_kpi_card("Areal rainfall · UTC day", f"{total:.1f} mm" if total is not None else "—",
                        detail, "#0284c7"),
-        build_kpi_card("Peak gauge · UTC day",
-                       f"{basin['peak']:.1f} mm" if basin["peak"] is not None else "—",
-                       "Available hourly totals; may be incomplete", "#1d4ed8"),
-        build_kpi_card("Threshold indicator", level, "Preliminary; not an issued flood alert",
+        build_kpi_card("Outlet stage", "—", "No verified outlet gauge configured", "#0f766e"),
+        build_kpi_card("Outlet discharge · Q", "—", "No discharge source configured", "#1d4ed8"),
+        build_kpi_card("Flood status", level,
+                       "Rainfall threshold only; stage not assessed"
+                       + (" · incomplete rainfall" if total is not None and partial else ""),
                        "#c8102e"),
-        build_kpi_card("Reporting gauges", f"{basin['reporting']}/{len(basin['gauges'])}",
+        build_kpi_card("Flood warning", "—", "Official warning source not connected", "#b45309"),
+        build_kpi_card("Gauge coverage", f"{basin['reporting']}/{len(basin['gauges'])}",
                        f"{basin['complete']} gauges have all 24 hours", "#0f766e"),
     ]
     return cards, *basin_figures(basins, selected, day)

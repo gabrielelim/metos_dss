@@ -11,7 +11,7 @@ from flask import session
 import numpy as np
 import xarray as xr
 
-from metos.dashboard.app import basin_figures, basin_writer, server
+from metos.dashboard.app import basin_figures, basin_writer, server, update_basin_monitor
 from metos.ingestion.basin_rainfall import (
     ImergSyncError,
     _read_imerg_half_hours,
@@ -102,6 +102,24 @@ class BasinRainfallTests(unittest.TestCase):
                          ("csv", "b", "2026-01-01T01:30:00+00:00", 2, "external"))
         with self.assertRaisesRegex(ValueError, "Invalid hourly rainfall"):
             snapshot("2026-01-01")
+
+    def test_dashboard_cards_show_missing_sources_and_partial_rainfall(self):
+        with patch("metos.dashboard.app.basin_snapshot", side_effect=snapshot):
+            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
+            self.assertEqual([card.children[0].children for card in cards], [
+                "Areal rainfall · UTC day", "Outlet stage", "Outlet discharge · Q",
+                "Flood status", "Flood warning", "Gauge coverage",
+            ])
+            self.assertEqual([cards[i].children[1].children for i in (0, 1, 2, 3, 4, 5)],
+                             ["—", "—", "—", "NO DATA", "—", "0/2"])
+            save_hourly("Tana", "csv", "a", "2026-01-01", "01:00", 31, "user")
+            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 1, 0)
+            self.assertEqual(cards[0].children[1].children, "31.0 mm")
+            self.assertIn("peak gauge 31.0 mm", cards[0].children[2].children)
+            self.assertEqual(cards[3].children[1].children, "WARNING")
+            self.assertIn("incomplete rainfall", cards[3].children[2].children)
+            self.assertIn("stage not assessed", cards[3].children[2].children)
+            self.assertEqual(cards[5].children[1].children, "1/2")
 
     def test_weighted_imerg_grid_ignores_outside_cells(self):
         from shapely.geometry import box

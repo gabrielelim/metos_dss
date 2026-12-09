@@ -29,6 +29,14 @@ and CSV catalogue gauges. It generates Thiessen weights in a local equal-area
 projection, separately for each basin; gauges outside the supplied polygons
 and the duplicate, unverified dashboard catalogue are excluded. Review
 coordinates and boundaries before using the results operationally.
+The existing left navigation provides access to the other MetOS services.
+The basin overview includes rainfall, outlet stage and discharge, rainfall-based
+flood status, official warning and gauge coverage cards. Outlet stage and
+discharge remain unavailable until verified outlet mappings and discharge
+sources are configured; existing water-level entries are not assumed to be
+outlet observations. The warning card remains unavailable until an official
+warning feed is connected. The flood status is a preliminary rainfall-only
+threshold indicator, not a combined stage assessment or an issued warning.
 
 Enter an hourly accumulation with its **ending** date and hour in UTC; an
 entry at 00:00 belongs to the preceding UTC day. Active hydrologists and
