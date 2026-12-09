@@ -127,6 +127,27 @@ class ObservationDashboardTests(unittest.TestCase):
         self.assertEqual(len(buttons), 1)
         self.assertIn("Hydromet", title)
 
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
+    def test_aviation_role_opens_aviation_workspace_only(self):
+        active, buttons, title = switch_sidebar_nav(
+            0, 0, 0, 0, 0, 0,
+            {"username": "aviation", "role": "aviation"},
+            "meteograms",
+        )
+        self.assertEqual(active, "aviation")
+        self.assertEqual(len(buttons), 1)
+        self.assertIn("Aviation", title)
+
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
+    def test_unknown_stored_role_is_restricted_to_default_view(self):
+        active, buttons, _title = switch_sidebar_nav(
+            0, 0, 0, 0, 0, 0,
+            {"username": "unknown", "role": "unexpected"},
+            "hydromet",
+        )
+        self.assertEqual(active, "meteograms")
+        self.assertEqual(len(buttons), 1)
+
     @patch("metos.dashboard.app.authenticate_user")
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="modal-signin-submit"))
     def test_hydrologist_sign_in_is_accepted(self, authenticate):
@@ -135,6 +156,16 @@ class ObservationDashboardTests(unittest.TestCase):
             1, 0, "hydro", "Hydro@2026", None, None, None, None
         )
         self.assertEqual(session["role"], "hydrologist")
+        self.assertEqual(feedback, "")
+
+    @patch("metos.dashboard.app.authenticate_user")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="modal-signin-submit"))
+    def test_aviation_sign_in_is_accepted(self, authenticate):
+        authenticate.return_value = {"username": "aviation", "role": "aviation"}
+        session, feedback, _style = process_modal_auth(
+            1, 0, "aviation", "AviationPassword", None, None, None, None
+        )
+        self.assertEqual(session["role"], "aviation")
         self.assertEqual(feedback, "")
 
     def test_region_change_updates_invalid_station_selection(self):

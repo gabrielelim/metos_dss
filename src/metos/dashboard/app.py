@@ -8,24 +8,36 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from dash import Input, Output, State, ctx, dash_table, dcc, html
-from flask import has_request_context, session as server_session
+from flask import has_request_context
+from flask import session as server_session
 from plotly.subplots import make_subplots
 
-from metos.auth.rbac import authenticate_user, register_user
+from metos.auth.rbac import ROLE_PERMISSIONS, authenticate_user, register_user
 from metos.dashboard.observations import prepare_observations
 from metos.ingestion.basin_rainfall import (
-    ImergSyncError, initialize_basin_monitor, save_hourly, save_tana_discharge,
-    snapshot as basin_snapshot, sync_imerg,
+    ImergSyncError,
+    initialize_basin_monitor,
+    save_hourly,
+    save_tana_discharge,
+    sync_imerg,
 )
-from metos.ingestion.stations import FORM_737_STATIONS
-from metos.ingestion.hydromet import initialize_default
+from metos.ingestion.basin_rainfall import (
+    snapshot as basin_snapshot,
+)
+from metos.ingestion.hydromet import import_standardized_upload, initialize_default
 from metos.ingestion.hydromet_observations import (
     fetch_basins as fetch_hydromet_basins,
+)
+from metos.ingestion.hydromet_observations import (
     fetch_observations as fetch_hydromet_observations,
+)
+from metos.ingestion.hydromet_observations import (
     list_stations as list_hydromet_stations,
+)
+from metos.ingestion.hydromet_observations import (
     save_observation as save_hydromet_observation,
 )
-from metos.ingestion.synop_decoder import SynopDecoder
+from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.storage import (
     SynopRepository,
     fetch_date_observations,
@@ -36,10 +48,11 @@ from metos.ingestion.storage import (
     save_metar_observations,
     save_observation,
 )
+from metos.ingestion.synop_decoder import SynopDecoder
 
 app = dash.Dash(
     __name__,
-    title="MetOS | Kenya Meteorological Department",
+    title="Operation D · MetOS — One System. Every Desk in Sync.",
     suppress_callback_exceptions=True,
 )
 server = app.server
@@ -430,6 +443,41 @@ def build_technologist_entry_panel(session: dict, selected_station="HKNA"):
                             ),
                             html.Div(id="synop-preview", style={"marginTop": "10px"}),
                             html.Div(id="synop-status", style={"marginTop": "8px", "fontSize": "12px"}),
+                        ],
+                    ),
+                    dcc.Tab(
+                        label="Standardized spreadsheet",
+                        value="tab-spreadsheet",
+                        children=[
+                            html.P(
+                                "Upload CSV or XLSX with station, lat, lon, and Day1…DayN columns. "
+                                "Day1 is January 1 of the selected UTC year; blank, -, and 9999 "
+                                "values are treated as missing.",
+                                style={"fontSize": "12px", "color": THEME["text_muted"]},
+                            ),
+                            dcc.Upload(
+                                id="tech-excel-upload",
+                                accept=".csv,.xlsx",
+                                multiple=False,
+                                children=html.Div([
+                                    "Drop a file here or ",
+                                    html.Strong("choose a standardized spreadsheet"),
+                                ]),
+                                style={
+                                    "width": "100%",
+                                    "padding": "22px",
+                                    "border": "1px dashed #0f766e",
+                                    "borderRadius": "8px",
+                                    "textAlign": "center",
+                                    "backgroundColor": "#f8fafc",
+                                    "cursor": "pointer",
+                                },
+                            ),
+                            html.Div(
+                                id="tech-excel-feedback",
+                                role="status",
+                                style={"marginTop": "10px", "fontSize": "12px"},
+                            ),
                         ],
                     ),
                 ],
@@ -825,26 +873,24 @@ app.layout = html.Div(
                     [
                         html.Div(
                             [
-                                html.Div(
-                                    "+",
+                                html.Img(
+                                    src=app.get_asset_url("metos_logo.png"),
+                                    alt="MetOS logo",
                                     style={
-                                        "backgroundColor": THEME["swiss_red"],
-                                        "width": "30px",
-                                        "height": "30px",
-                                        "display": "grid",
-                                        "placeItems": "center",
-                                        "borderRadius": "6px",
-                                        "fontSize": "20px",
+                                        "width": "36px",
+                                        "height": "36px",
+                                        "objectFit": "contain",
+                                        "flex": "0 0 auto",
                                     },
                                 ),
                                 html.Div(
                                     [
                                         html.Div(
-                                            "MetOS · KMD",
+                                            "Operation D",
                                             style={"fontWeight": "700", "fontSize": "16px"},
                                         ),
                                         html.Div(
-                                            "Operational DSS",
+                                            "MetOS · KENYA METEOROLOGY",
                                             style={"fontSize": "11px", "color": "#94a3b8"},
                                         ),
                                     ]
@@ -1015,27 +1061,120 @@ app.layout = html.Div(
         html.Div(
             id="auth-modal-backdrop",
             style={
-                "display": "none",
+                "display": "flex",
                 "position": "fixed",
                 "inset": "0",
-                "backgroundColor": "rgba(15, 23, 42, 0.55)",
-                "justifyContent": "center",
-                "alignItems": "center",
+                "backgroundColor": "#e8eff0",
+                "justifyContent": "stretch",
+                "alignItems": "stretch",
+                "flexWrap": "wrap",
                 "zIndex": "1000",
-                "padding": "20px",
                 "boxSizing": "border-box",
+                "overflowY": "auto",
             },
             children=[
+                html.Div(
+                    style={
+                        "flex": "1.08",
+                        "minWidth": "360px",
+                        "backgroundColor": "#0d2124",
+                        "color": "white",
+                        "padding": "44px 56px",
+                        "display": "flex",
+                        "flexDirection": "column",
+                        "justifyContent": "space-between",
+                        "gap": "32px",
+                    },
+                    children=[
+                        html.Div([
+                            html.Img(
+                                src=app.get_asset_url("metos_logo.png"),
+                                alt="MetOS logo",
+                                style={"width": "48px", "height": "48px", "objectFit": "contain"},
+                            ),
+                            html.Div([
+                                html.Div(
+                                    "Operation D",
+                                    style={
+                                        "fontFamily": "Georgia, serif",
+                                        "fontSize": "22px",
+                                        "fontWeight": "700",
+                                    },
+                                ),
+                                html.Div(
+                                    "Meteorological Operating System",
+                                    style={"fontSize": "11px", "color": "#a8c1c5"},
+                                ),
+                            ]),
+                        ], style={"display": "flex", "alignItems": "center", "gap": "14px"}),
+                        html.Div([
+                            html.H1(
+                                ["One system.", html.Br(), "Every desk in sync."],
+                                style={
+                                    "fontFamily": "Georgia, serif",
+                                    "fontSize": "clamp(36px, 5vw, 50px)",
+                                    "lineHeight": "1.08",
+                                    "margin": "0 0 20px",
+                                },
+                            ),
+                            html.P(
+                                "Operation D keeps meteorological work connected, "
+                                "from station observations and hydromet monitoring to "
+                                "aviation and forecast desks.",
+                                style={
+                                    "fontSize": "14px",
+                                    "lineHeight": "1.65",
+                                    "color": "#a8c1c5",
+                                    "maxWidth": "440px",
+                                    "margin": 0,
+                                },
+                            ),
+                        ]),
+                        html.Div([
+                            html.Div([
+                                html.Div(name, style={
+                                    "fontFamily": "Georgia, serif",
+                                    "fontSize": "18px",
+                                    "fontWeight": "700",
+                                }),
+                                html.Div(tag, style={
+                                    "fontSize": "10px",
+                                    "letterSpacing": ".12em",
+                                    "color": "#8ba8ad",
+                                    "marginTop": "4px",
+                                }),
+                            ])
+                            for name, tag in (
+                                ("Technologist", "RECORDS"),
+                                ("Hydrologist", "ANALYSES"),
+                                ("Aviation", "AERODROMES"),
+                                ("Meteorologist", "FORECASTS"),
+                            )
+                        ], style={"display": "flex", "gap": "24px", "flexWrap": "wrap"}),
+                    ],
+                ),
                 html.Div(
                     role="dialog",
                     **{"aria-modal": "true", "aria-labelledby": "auth-modal-title"},
                     style={
                         **CARD_STYLE,
-                        "width": "min(760px, 100%)",
-                        "maxHeight": "90vh",
+                        "flex": "1",
+                        "minWidth": "360px",
+                        "maxWidth": "none",
+                        "maxHeight": "none",
                         "overflowY": "auto",
+                        "border": "none",
+                        "borderRadius": 0,
+                        "boxShadow": "none",
+                        "backgroundColor": "#e8eff0",
+                        "display": "flex",
+                        "alignItems": "center",
+                        "justifyContent": "center",
+                        "padding": "40px 32px",
+                        "boxSizing": "border-box",
                     },
                     children=[
+                        html.Div(style={"width": "100%", "maxWidth": "410px"}, children=[
                         html.Div(
                             style={
                                 "display": "flex",
@@ -1044,10 +1183,24 @@ app.layout = html.Div(
                             },
                             children=[
                                 html.H3(
-                                    "MetOS account", id="auth-modal-title", style={"margin": 0}
+                                    "Sign in", id="auth-modal-title",
+                                    style={
+                                        "fontFamily": "Georgia, serif",
+                                        "fontSize": "32px",
+                                        "margin": "0 0 6px",
+                                    },
                                 ),
-                                html.Button("Close", id="close-auth-modal-btn", n_clicks=0),
+                                html.Button(
+                                    "Close",
+                                    id="close-auth-modal-btn",
+                                    n_clicks=0,
+                                    style={"display": "none"},
+                                ),
                             ],
+                        ),
+                        html.P(
+                            "Use your MetOS username and password.",
+                            style={"fontSize": "14px", "color": THEME["text_muted"]},
                         ),
                         dcc.Tabs(
                             id="auth-modal-tabs",
@@ -1148,6 +1301,7 @@ app.layout = html.Div(
                             id="modal-auth-feedback",
                             style={"marginTop": "10px", "fontSize": "12px", "fontWeight": "600"},
                         ),
+                        ]),
                     ],
                 ),
             ],
@@ -1180,19 +1334,45 @@ def switch_sidebar_nav(
         "nav-climate": ("climate", "Climate Analysis · Monthly Normals"),
         "nav-technologist": ("technologist", "Technologist · Form 737 Entry"),
     }
-    if session and session.get("role") == "hydrologist":
-        active, title = "hydromet", "Hydromet · Basin Rainfall"
-        buttons = [nav_button("Hydromet", "💧", "nav-hydromet", True)]
-        return active, buttons, title
-
-    active, title = nav_map.get(ctx.triggered_id, ("meteograms", "Home · Station Meteograms"))
+    all_nav = [
+        ("Meteograms (Home)", "📈", "meteograms"),
+        ("Aviation Forecasters", "✈️", "aviation"),
+        ("Hydromet", "💧", "hydromet"),
+        ("Forecasters Desk", "🧭", "forecasters"),
+        ("Climate Analysis", "🌍", "climate"),
+        ("Technologist Entry", "✍️", "technologist"),
+    ]
+    role_nav = {
+        "hydrologist": ("hydromet",),
+        "aviation": ("aviation",),
+        "forecaster": ("meteograms", "aviation", "forecasters", "climate"),
+        "technologist": ("meteograms", "aviation", "hydromet", "forecasters", "climate", "technologist"),
+        "it_admin": tuple(item[2] for item in all_nav),
+    }
+    defaults = {
+        "hydrologist": "hydromet",
+        "aviation": "aviation",
+        "forecaster": "forecasters",
+        "technologist": "technologist",
+        "it_admin": "meteograms",
+    }
+    role = session.get("role") if session else None
+    allowed = role_nav.get(
+        role,
+        ("meteograms",) if session else tuple(item[2] for item in all_nav),
+    )
+    requested = nav_map.get(ctx.triggered_id)
+    if requested and requested[0] in allowed:
+        active, title = requested
+    elif _current_nav in allowed and ctx.triggered_id != "tech-session-store":
+        active, title = nav_map.get(_current_nav, nav_map["nav-meteograms"])
+    else:
+        active = defaults.get(role, "meteograms")
+        title = next(title for nav, title in nav_map.values() if nav == active)
     buttons = [
-        nav_button("Meteograms (Home)", "📈", "nav-meteograms", active == "meteograms"),
-        nav_button("Aviation Forecasters", "✈️", "nav-aviation", active == "aviation"),
-        nav_button("Hydromet", "💧", "nav-hydromet", active == "hydromet"),
-        nav_button("Forecasters Desk", "🧭", "nav-forecasters", active == "forecasters"),
-        nav_button("Climate Analysis", "🌍", "nav-climate", active == "climate"),
-        nav_button("Technologist Entry", "✍️", "nav-technologist", active == "technologist"),
+        nav_button(label, icon, f"nav-{nav}", active == nav)
+        for label, icon, nav in all_nav
+        if nav in allowed
     ]
     return active, buttons, title
 
@@ -1460,6 +1640,60 @@ def basin_writer():
         conn.close()
 
 
+def technologist_writer():
+    if not server.secret_key or not has_request_context():
+        return None
+    username = server_session.get("basin_user")
+    if not isinstance(username, str) or not username:
+        return None
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"SELECT 1 FROM metos_users WHERE username = {ph} "
+            f"AND role = {ph} AND is_active = 1",
+            (username, "technologist"),
+        )
+        return username if cursor.fetchone() else None
+    finally:
+        conn.close()
+
+
+@app.callback(
+    Output("tech-excel-feedback", "children"),
+    Output("db-sync-trigger", "data", allow_duplicate=True),
+    Input("tech-excel-upload", "contents"),
+    State("tech-excel-upload", "filename"),
+    State("date-picker", "date"),
+    State("tech-session-store", "data"),
+    State("db-sync-trigger", "data"),
+    prevent_initial_call=True,
+)
+def import_technologist_spreadsheet(contents, filename, selected_date, session, sync):
+    if not contents:
+        return dash.no_update, dash.no_update
+    if not session or session.get("role") != "technologist":
+        return "Sign in as a technologist before uploading observations.", dash.no_update
+    username = technologist_writer()
+    if not username:
+        return "Sign in as an active technologist; configure METOS_SESSION_SECRET.", dash.no_update
+    try:
+        selected_year = datetime.fromisoformat(selected_date).year
+        result = import_standardized_upload(contents, filename, selected_year)
+    except (TypeError, ValueError) as exc:
+        return str(exc), dash.no_update
+    message = (
+        f"Imported {result['stations']} stations ({result['mapped']} with basin matches); "
+        f"saved {result['rainfall_imported']} daily readings and skipped "
+        f"{result['rainfall_existing']} existing readings. Uploaded by {username}."
+    )
+    return (
+        message,
+        (sync or 0) + 1,
+    )
+
+
 @app.callback(
     Output("basin-status", "children"), Output("basin-refresh", "data"),
     Input("basin-save", "n_clicks"), Input("basin-sync", "n_clicks"),
@@ -1695,20 +1929,20 @@ def save_hydromet_entry(clicks, station, day, kind, value, clock, reference, syn
     Input("open-auth-modal-btn", "n_clicks"),
     Input("close-auth-modal-btn", "n_clicks"),
     Input("tech-session-store", "data"),
-    prevent_initial_call=True,
 )
 def toggle_auth_modal(open_clicks, _close_clicks, session):
-    if ctx.triggered_id == "open-auth-modal-btn" and open_clicks and not session:
+    if not session:
         return {
             "display": "flex",
             "position": "fixed",
             "inset": "0",
-            "backgroundColor": "rgba(15, 23, 42, 0.55)",
-            "justifyContent": "center",
-            "alignItems": "center",
+            "backgroundColor": "#e8eff0",
+            "justifyContent": "stretch",
+            "alignItems": "stretch",
+            "flexWrap": "wrap",
             "zIndex": "1000",
-            "padding": "20px",
             "boxSizing": "border-box",
+            "overflowY": "auto",
         }
     return {"display": "none"}
 
@@ -1744,10 +1978,11 @@ def process_modal_auth(
         return dash.no_update, message, {**base_style, "color": color}
     if ctx.triggered_id == "modal-signin-submit":
         session = authenticate_user(signin_user, signin_pass)
-        if session and session.get("role") in {"technologist", "hydrologist"}:
+        if session and session.get("role") in ROLE_PERMISSIONS:
             if has_request_context() and server.secret_key:
                 server_session.clear()
-                server_session["basin_user"] = session["username"]
+                if session["role"] in {"technologist", "hydrologist"}:
+                    server_session["basin_user"] = session["username"]
                 if session["role"] == "hydrologist":
                     server_session["hydromet_user"] = session["username"]
             return session, "", base_style

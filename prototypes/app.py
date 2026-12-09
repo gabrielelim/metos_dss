@@ -1,10 +1,7 @@
-import re
-
 import dash
-from dash import Input, Output, State, ctx, dcc, html, dash_table
 import plotly.graph_objects as go
+from dash import Input, Output, State, ctx, dash_table, dcc, html
 from plotly.subplots import make_subplots
-
 
 STATIONS = {
     "WEBUYE_NZOIA": {
@@ -157,7 +154,7 @@ STATUS_COLORS = {
     "Critical": COLORS["critical"],
 }
 
-app = dash.Dash(__name__, title="Meteorological Operating System")
+app = dash.Dash(__name__, title="Operation D · MetOS — One System. Every Desk in Sync.")
 
 
 def get_status(level_m, station):
@@ -374,6 +371,91 @@ def overview_rows():
     return rows
 
 
+def role_workspace(role_key):
+    role = ROLES[role_key]
+    if role_key == "technologist":
+        rows = [
+            {
+                "Station": station["station"],
+                "Basin": station["basin"],
+                "Latest rainfall": f"{station['series'][-1]['rain_mm']:.1f} mm",
+                "Latest level": f"{station['series'][-1]['level_m']:.2f} m",
+                "Status": get_status(station["series"][-1]["level_m"], station),
+            }
+            for station in STATIONS.values()
+        ]
+        panel = dash_table.DataTable(
+            data=rows,
+            columns=[{"name": name, "id": name} for name in rows[0]],
+            style_as_list_view=True,
+            style_table={"overflowX": "auto"},
+            style_cell={"padding": "12px", "textAlign": "left", "fontSize": "12px"},
+        )
+        note = "Seeded records only. Use the signed-in production dashboard for persistent spreadsheet imports."
+    elif role_key == "aviation":
+        rows = []
+        for station in STATIONS.values():
+            synop = station["synop"]
+            if synop["rh_pct"] >= 80:
+                category = "Reduced visibility watch"
+            elif synop["wind_kt"] >= 15:
+                category = "Crosswind review"
+            else:
+                category = "Routine review"
+            rows.append(html.Div([
+                html.Div(station["station"], style={"fontWeight": "700"}),
+                html.Div(
+                    f"{synop['temp_c']} °C · RH {synop['rh_pct']}% · "
+                    f"Wind {synop['wind_dir']}° at {synop['wind_kt']} kt",
+                    style={"fontSize": "12px", "color": COLORS["muted"], "marginTop": "5px"},
+                ),
+                html.Div(category, style={"fontSize": "11px", "marginTop": "6px"}),
+            ], style={
+                "backgroundColor": "#f4f8f8",
+                "borderRadius": "9px",
+                "padding": "14px",
+            }))
+        panel = html.Div(rows, style={
+            "display": "grid",
+            "gridTemplateColumns": "repeat(auto-fit, minmax(220px, 1fr))",
+            "gap": "12px",
+        })
+        note = "Illustrative station conditions only; not an aerodrome METAR/TAF product."
+    else:
+        names = [station["station"] for station in STATIONS.values()]
+        figure = go.Figure()
+        figure.add_trace(go.Bar(
+            x=names,
+            y=[station["synop"]["temp_c"] for station in STATIONS.values()],
+            name="Temperature (°C)",
+            marker_color=COLORS["critical"],
+        ))
+        figure.add_trace(go.Scatter(
+            x=names,
+            y=[station["synop"]["pressure_hpa"] for station in STATIONS.values()],
+            name="Pressure (hPa)",
+            mode="lines+markers",
+            yaxis="y2",
+            line={"color": COLORS["teal"], "width": 2.5},
+        ))
+        figure.update_layout(
+            template="plotly_white",
+            height=330,
+            margin={"l": 35, "r": 35, "t": 24, "b": 30},
+            yaxis={"title": "Temperature (°C)"},
+            yaxis2={"title": "Pressure (hPa)", "overlaying": "y", "side": "right"},
+            legend={"orientation": "h", "y": 1.12},
+        )
+        panel = dcc.Graph(figure=figure, config={"displayModeBar": False})
+        note = "Seeded synoptic values for interface preview; not an issued forecast."
+    return html.Div([
+        html.Div(role["subtitle"], className="eyebrow"),
+        html.H1(role["title"]),
+        html.P(note, className="subtitle"),
+        html.Div(panel, className="panel"),
+    ])
+
+
 station_readings = [
     (station, station["series"][-1]["level_m"])
     for station in STATIONS.values()
@@ -395,10 +477,7 @@ body {
   align-items: center; justify-content: space-between; padding: 0 5.5%; gap: 20px;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
-.brand-mark {
-  width: 36px; height: 36px; border-radius: 11px; background: #21565d;
-  display: grid; place-items: center; color: #8fe0dc; font-size: 19px;
-}
+.brand-logo { width: 40px; height: 40px; object-fit: contain; flex: 0 0 auto; }
 .brand-name { font-size: 15px; font-weight: 700; }
 .brand-subtitle { color: #b7cacc; font-size: 10px; margin-top: 3px; letter-spacing: .08em; }
 .top-meta { display: flex; align-items: center; gap: 18px; color: #d3e2e3; font-size: 11px; }
@@ -484,25 +563,25 @@ app.index_string = app.index_string.replace(
 
 ROLES = {
     "technologist": {
-        "code": "1001",
+        "code": "RAINFALL",
         "label": "Technologist",
         "title": "Technologist Workspace",
         "subtitle": "RECORDS · Synoptic, gauge & telemetry ingestion",
     },
     "hydrologist": {
-        "code": "2002",
+        "code": "HYDRO2026",
         "label": "Hydrologist",
         "title": "Hydrologist Workspace",
         "subtitle": "ANALYSES · River basins, areal rainfall & discharge",
     },
     "aviation": {
-        "code": "3003",
+        "code": "AVIATION26",
         "label": "Aviation Forecaster",
         "title": "Aviation Forecaster Workspace",
         "subtitle": "AERODROMES · Flight categories, crosswinds & fog risk",
     },
     "meteorologist": {
-        "code": "4004",
+        "code": "FORECAST26",
         "label": "Meteorologist",
         "title": "Meteorologist Workspace",
         "subtitle": "FORECASTS · Forecast matrix, meteograms & verification",
@@ -517,6 +596,8 @@ LOGIN_CSS = """
   justify-content: space-between; gap: 32px;
 }
 .login-logo { font-family: Georgia, serif; font-size: 20px; font-weight: 700; }
+.login-brand-lockup { display: flex; align-items: center; gap: 12px; }
+.login-logo-image { width: 44px; height: 44px; object-fit: contain; }
 .login-hero { font-family: Georgia, serif; font-size: 48px; line-height: 1.08; margin: 0 0 20px; }
 .login-copy { font-size: 14px; line-height: 1.65; color: #a8c1c5; max-width: 440px; margin: 0; }
 .login-desks { display: flex; gap: 26px; flex-wrap: wrap; }
@@ -567,7 +648,14 @@ def desk_pillar(name, tag):
 
 login_screen = html.Div([
     html.Div([
-        html.Div("Meteorological Operating System", className="login-logo"),
+        html.Div([
+            html.Img(
+                src=app.get_asset_url("metos_logo.png"),
+                alt="MetOS logo",
+                className="login-logo-image",
+            ),
+            html.Div("Operation D", className="login-logo"),
+        ], className="login-brand-lockup"),
         html.Div([
             html.H1("One system. Every desk in sync.", className="login-hero"),
             html.P(
@@ -587,7 +675,7 @@ login_screen = html.Div([
     html.Div(
         html.Div([
             html.H2("Sign in"),
-            html.P("Use your name, role and 4-digit team access code."),
+            html.P("Use your name, role and team access code."),
             html.Label("Your name", htmlFor="login-name"),
             dcc.Input(
                 id="login-name", type="text", placeholder="e.g. Gabriel Elim",
@@ -608,14 +696,13 @@ login_screen = html.Div([
             html.Label("Team access code", htmlFor="login-code"),
             html.Div([
                 dcc.Input(
-                    id="login-code", type="password", maxLength=4,
-                    inputMode="numeric", pattern="[0-9]*",
-                    placeholder="••••", className="login-input", n_submit=0,
+                    id="login-code", type="password",
+                    placeholder="Enter your team code", className="login-input", n_submit=0,
                 ),
                 html.Button("Show", id="toggle-code", type="button",
                             n_clicks=0, className="ghost-btn"),
             ], className="code-row"),
-            html.P("Code is exactly 4 digits.", className="login-hint"),
+            html.P("Use the access code assigned to your selected role.", className="login-hint"),
             html.Button("Sign in", id="login-submit", type="button",
                         n_clicks=0, className="primary-btn"),
             html.Div(id="login-error", className="login-error"),
@@ -627,10 +714,14 @@ login_screen = html.Div([
 dashboard_screen = html.Div([
     html.Header([
         html.Div([
-            html.Div("≈", className="brand-mark"),
+            html.Img(
+                src=app.get_asset_url("metos_logo.png"),
+                alt="MetOS logo",
+                className="brand-logo",
+            ),
             html.Div([
-                html.Div("Meteorological Operating System", className="brand-name"),
-                html.Div("MetOS · KENYA RIVER BASINS", className="brand-subtitle"),
+                html.Div("Operation D", className="brand-name"),
+                html.Div("MetOS · KENYA METEOROLOGY", className="brand-subtitle"),
             ]),
         ], className="brand"),
         html.Div([
@@ -646,6 +737,7 @@ dashboard_screen = html.Div([
             ], className="user-chip"),
         ], className="top-meta"),
     ], className="topbar"),
+    html.Div(id="role-workspace", className="page"),
     html.Main([
         html.Div([
             html.Div([
@@ -815,7 +907,7 @@ dashboard_screen = html.Div([
                 className="footer-note",
             ),
         ], className="panel overview-panel"),
-    ], className="page"),
+    ], className="page", id="river-dashboard", style={"display": "none"}),
 ], id="dashboard-screen", className="app-shell", style={"display": "none"})
 
 app.layout = html.Div([
@@ -842,9 +934,9 @@ def handle_auth(_submit, _code_enter, _name_enter, _logout, name, role, code):
         return None, ""
     if not (name or "").strip():
         return dash.no_update, "Please enter your name."
-    if not re.fullmatch(r"\d{4}", code or ""):
-        return dash.no_update, "Access code must be exactly 4 digits."
-    if code != ROLES[role]["code"]:
+    if role not in ROLES:
+        return dash.no_update, "Choose a valid role."
+    if (code or "").strip().upper() != ROLES[role]["code"]:
         return dash.no_update, "Incorrect access code for this role."
     return {"name": name.strip(), "role": role}, ""
 
@@ -865,12 +957,20 @@ def toggle_code_visibility(clicks):
     Output("workspace-title", "children"),
     Output("workspace-subtitle", "children"),
     Output("login-code", "value"),
+    Output("river-dashboard", "style"),
+    Output("role-workspace", "children"),
     Input("session", "data"),
 )
 def route_screen(session):
-    if not session:
-        return {}, {"display": "none"}, "", "", "", ""
-    role = ROLES[session["role"]]
+    if (
+        not isinstance(session, dict)
+        or session.get("role") not in ROLES
+        or not isinstance(session.get("name"), str)
+        or not session["name"].strip()
+    ):
+        return {}, {"display": "none"}, "", "", "", "", {"display": "none"}, None
+    role_key = session["role"]
+    role = ROLES[role_key]
     return (
         {"display": "none"},
         {},
@@ -878,6 +978,8 @@ def route_screen(session):
         role["title"],
         role["subtitle"],
         "",
+        {} if role_key == "hydrologist" else {"display": "none"},
+        None if role_key == "hydrologist" else role_workspace(role_key),
     )
 
 
