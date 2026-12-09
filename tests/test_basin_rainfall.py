@@ -11,13 +11,16 @@ from flask import session
 import numpy as np
 import xarray as xr
 
-from metos.dashboard.app import basin_figures, basin_writer, server, update_basin_monitor
+from metos.dashboard.app import (
+    basin_figures, basin_writer, save_basin_entry, server, update_basin_monitor,
+)
 from metos.ingestion.basin_rainfall import (
     ImergSyncError,
     _read_imerg_half_hours,
     _weighted_grid_mean,
     initialize_basin_monitor,
     save_hourly,
+    save_tana_discharge,
     snapshot,
     sync_imerg,
 )
@@ -50,6 +53,10 @@ class BasinRainfallTests(unittest.TestCase):
                 CREATE TABLE basin_imerg_3hourly
                   (basin_id TEXT, end_time_utc TEXT, rainfall_mm REAL,
                    product TEXT, updated_at TEXT, PRIMARY KEY(basin_id, end_time_utc));
+                CREATE TABLE basin_discharge
+                  (basin_id TEXT, gauge_id TEXT, observation_time_utc TEXT,
+                   discharge_m3s REAL, source TEXT,
+                   PRIMARY KEY(basin_id, gauge_id, observation_time_utc));
             """)
             conn.execute("INSERT INTO basin_monitor_basins VALUES (?, ?, 1, 15, 30, 50)",
                          ("Tana", json.dumps(geometry)))
@@ -108,7 +115,7 @@ class BasinRainfallTests(unittest.TestCase):
             cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
             self.assertEqual([card.children[0].children for card in cards], [
                 "Areal rainfall · UTC day", "IMERG rainfall · UTC day",
-                "Outlet stage", "Outlet discharge · Q",
+                "Outlet stage", "Tana discharge · Q",
                 "Flood status", "Flood warning", "Gauge coverage",
             ])
             self.assertEqual([card.children[1].children for card in cards],
@@ -121,6 +128,49 @@ class BasinRainfallTests(unittest.TestCase):
             self.assertIn("incomplete rainfall", cards[4].children[2].children)
             self.assertIn("stage not assessed", cards[4].children[2].children)
             self.assertEqual(cards[6].children[1].children, "1/2")
+
+    def test_tana_discharge_latest_day_duplicate_and_validation(self):
+        self.assertTrue(save_tana_discharge("Tana", "Gauge A", "2026-01-01",
+                                            "09:15", 10.5, "hydro"))
+        self.assertTrue(save_tana_discharge("Tana", "Gauge B", "2026-01-01",
+                                            "13:45", 0, "hydro"))
+        self.assertFalse(save_tana_discharge("Tana", "Gauge B", "2026-01-01",
+                                             "13:45", 999, "hydro"))
+        self.assertTrue(save_tana_discharge("Tana", "Gauge C", "2026-01-02",
+                                            "00:00", 23, "hydro"))
+        record = snapshot("2026-01-01")["Tana"]["discharge"]
+        self.assertEqual(record, {"gauge": "Gauge B", "time": "2026-01-01T13:45:00+00:00",
+                                  "value": 0.0, "source": "manual:hydro"})
+        with patch("metos.dashboard.app.basin_snapshot", side_effect=snapshot):
+            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
+            self.assertEqual(cards[3].children[1].children, "0.0 m³/s")
+            self.assertIn("Gauge B · 13:45 UTC", cards[3].children[2].children)
+            self.assertIn("outlet unverified", cards[3].children[2].children)
+        for basin, gauge, clock, amount in [
+            ("Mara", "Gauge", "01:00", 2), ("Tana", "", "01:00", 2),
+            ("Tana", "Gauge", "25:00", 2), ("Tana", "Gauge", "1:00", 2),
+            ("Tana", "Gauge", "01:00", -1), ("Tana", "Gauge", "01:00", float("inf")),
+        ]:
+            with self.subTest(basin=basin, gauge=gauge, clock=clock, amount=amount):
+                with self.assertRaises(ValueError):
+                    save_tana_discharge(basin, gauge, "2026-01-01", clock, amount, "hydro")
+
+    def test_discharge_callback_requires_authorized_user_and_refreshes(self):
+        args = (0, 0, 0, 1, "Tana", None, None, None, "2026-01-01",
+                "Gauge A", "09:15", 10.5, None, 2)
+        with patch("metos.dashboard.app.ctx") as context, \
+                patch("metos.dashboard.app.basin_writer") as writer:
+            context.triggered_id = "tana-discharge-save"
+            writer.return_value = None
+            message, _ = save_basin_entry(*args)
+            self.assertIn("Sign in", message)
+            self.assertIsNone(snapshot("2026-01-01")["Tana"]["discharge"])
+            writer.return_value = "hydro"
+            message, revision = save_basin_entry(*args)
+            self.assertEqual((message, revision), ("Tana discharge saved.", 3))
+            self.assertEqual(snapshot("2026-01-01")["Tana"]["discharge"]["value"], 10.5)
+            message, _ = save_basin_entry(*args)
+            self.assertIn("already exists", message)
 
     def test_weighted_imerg_grid_ignores_outside_cells(self):
         from shapely.geometry import box

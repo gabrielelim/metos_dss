@@ -14,8 +14,8 @@ from plotly.subplots import make_subplots
 from metos.auth.rbac import authenticate_user, register_user
 from metos.dashboard.observations import prepare_observations
 from metos.ingestion.basin_rainfall import (
-    ImergSyncError, initialize_basin_monitor, save_hourly, snapshot as basin_snapshot,
-    sync_imerg,
+    ImergSyncError, initialize_basin_monitor, save_hourly, save_tana_discharge,
+    snapshot as basin_snapshot, sync_imerg,
 )
 from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.hydromet import initialize_default
@@ -1262,9 +1262,24 @@ def basin_monitor_layout():
                         html.Button("Sync DB", id="basin-sync", n_clicks=0),
                         html.Button("Sync IMERG · Earthdata", id="basin-imerg-sync", n_clicks=0),
                     ], style={"display": "flex", "gap": "10px", "marginTop": "12px"}),
-                    html.Div(id="basin-status", role="status"),
                     html.P("TAHMO synchronization is not configured."),
                 ]),
+                html.Details(children=[
+                    html.Summary("Manual Tana discharge entry"),
+                    html.P("Enter a measured discharge for Tana on the top-bar UTC date. "
+                           "The latest reading that day is shown with its gauge identifier; "
+                           "outlet status is not verified."),
+                    html.Label("River gauge identifier", htmlFor="tana-discharge-gauge"),
+                    dcc.Input(id="tana-discharge-gauge", type="text", maxLength=100,
+                              placeholder="Gauge name or ID"),
+                    html.Label("Observation time (UTC)", htmlFor="tana-discharge-time"),
+                    dcc.Input(id="tana-discharge-time", type="text", placeholder="12:00"),
+                    html.Label("Measured discharge (m³/s)", htmlFor="tana-discharge-value"),
+                    dcc.Input(id="tana-discharge-value", type="number", min=0),
+                    html.Button("Save Tana discharge", id="tana-discharge-save", n_clicks=0,
+                                style={"marginTop": "12px"}),
+                ], style={"marginTop": "16px"}),
+                html.Div(id="basin-status", role="status"),
                 dcc.Graph(id="basin-hyetograph"),
                 html.Details(children=[
                     html.Summary("NASA GPM IMERG Early · 3-hourly"),
@@ -1401,6 +1416,12 @@ def update_basin_monitor(selected, day, _sync, _timer):
     imerg_detail = (f"{len(imerg)}/8 three-hour periods"
                     + (" · partial" if len(imerg) < 8 else "")
                     if basin["imerg"] else "Not synced for this basin and date")
+    discharge = basin["discharge"]
+    discharge_value = f"{discharge['value']:.1f} m³/s" if discharge else "—"
+    discharge_detail = (f"{discharge['gauge']} · {discharge['time'][11:16]} UTC · "
+                        "manual; outlet unverified" if discharge
+                        else "No Tana discharge for selected day" if selected == "Tana"
+                        else "No discharge source configured")
     cards = [
         build_kpi_card("Areal rainfall · UTC day", f"{total:.1f} mm" if total is not None else "—",
                        detail, "#0284c7"),
@@ -1408,7 +1429,8 @@ def update_basin_monitor(selected, day, _sync, _timer):
                        f"{sum(imerg):.1f} mm" if imerg else "—",
                        imerg_detail, "#7c3aed"),
         build_kpi_card("Outlet stage", "—", "No verified outlet gauge configured", "#0f766e"),
-        build_kpi_card("Outlet discharge · Q", "—", "No discharge source configured", "#1d4ed8"),
+        build_kpi_card("Tana discharge · Q" if selected == "Tana" else "Outlet discharge · Q",
+                       discharge_value, discharge_detail, "#1d4ed8"),
         build_kpi_card("Flood status", level,
                        "Rainfall threshold only; stage not assessed"
                        + (" · incomplete rainfall" if total is not None and partial else ""),
@@ -1442,14 +1464,18 @@ def basin_writer():
     Output("basin-status", "children"), Output("basin-refresh", "data"),
     Input("basin-save", "n_clicks"), Input("basin-sync", "n_clicks"),
     Input("basin-imerg-sync", "n_clicks"),
+    Input("tana-discharge-save", "n_clicks"),
     State("basin-selector", "value"), State("basin-gauge", "value"),
     State("basin-entry-date", "date"), State("basin-entry-time", "value"),
     State("date-picker", "date"),
+    State("tana-discharge-gauge", "value"), State("tana-discharge-time", "value"),
+    State("tana-discharge-value", "value"),
     State("basin-entry-value", "value"), State("basin-refresh", "data"),
     prevent_initial_call=True,
 )
-def save_basin_entry(_save, _sync, _imerg_sync, basin, station, entry_day, clock,
-                     selected_day, value, revision):
+def save_basin_entry(_save, _sync, _imerg_sync, _discharge_save, basin, station,
+                     entry_day, clock, selected_day, discharge_gauge, discharge_time,
+                     discharge_value, value, revision):
     if ctx.triggered_id == "basin-imerg-sync":
         if not basin_writer():
             return "Sign in as an active hydrologist or technologist to sync IMERG.", dash.no_update
@@ -1464,6 +1490,16 @@ def save_basin_entry(_save, _sync, _imerg_sync, basin, station, entry_day, clock
     username = basin_writer()
     if not username:
         return "Sign in as a hydrologist or technologist; configure METOS_SESSION_SECRET.", dash.no_update
+    if ctx.triggered_id == "tana-discharge-save":
+        try:
+            saved = save_tana_discharge(
+                basin, discharge_gauge, selected_day, discharge_time, discharge_value, username,
+            )
+        except ValueError as exc:
+            return str(exc), dash.no_update
+        if not saved:
+            return "A discharge reading already exists for that gauge and time.", dash.no_update
+        return "Tana discharge saved.", (revision or 0) + 1
     try:
         source, station_id = parse_hydromet_station(station)
         saved = save_hourly(basin, source, station_id, entry_day, clock, value, username)

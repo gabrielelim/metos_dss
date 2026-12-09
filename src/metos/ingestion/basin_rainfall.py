@@ -58,6 +58,16 @@ def _catalogue(cursor, dialect, *, force=False):
     )""")
     cursor.execute("""CREATE INDEX IF NOT EXISTS idx_basin_imerg_time
                       ON basin_imerg_3hourly(end_time_utc)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS basin_discharge (
+        basin_id TEXT NOT NULL REFERENCES basin_monitor_basins(basin_id),
+        gauge_id TEXT NOT NULL,
+        observation_time_utc TEXT NOT NULL,
+        discharge_m3s DOUBLE PRECISION NOT NULL CHECK (discharge_m3s >= 0),
+        source TEXT NOT NULL,
+        PRIMARY KEY (basin_id, gauge_id, observation_time_utc)
+    )""")
+    cursor.execute("""CREATE INDEX IF NOT EXISTS idx_basin_discharge_time
+                      ON basin_discharge(basin_id, observation_time_utc)""")
     cursor.execute(f"INSERT INTO basin_monitor_imports VALUES ({ph}) ON CONFLICT DO NOTHING",
                    ("basin-monitor-v1",))
     if cursor.rowcount == 0 and not force:
@@ -151,6 +161,39 @@ def save_hourly(basin, source, station, day, clock, value, username):
         conn.close()
 
 
+def save_tana_discharge(basin, gauge, day, clock, value, username):
+    observed = valid_date(day)
+    if basin != "Tana":
+        raise ValueError("Manual discharge entry is currently available only for Tana.")
+    if not isinstance(gauge, str) or not gauge.strip() or len(gauge.strip()) > 100:
+        raise ValueError("Enter a gauge identifier or name (maximum 100 characters).")
+    try:
+        hour = datetime.strptime(clock, "%H:%M")
+        if hour.strftime("%H:%M") != clock:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError("Enter the discharge observation time as HH:MM UTC.") from None
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        raise ValueError("Enter a numeric discharge in m³/s.") from None
+    if not math.isfinite(amount) or amount < 0:
+        raise ValueError("Discharge must be finite and non-negative.")
+    timestamp = datetime.combine(observed, time(hour.hour, hour.minute),
+                                 tzinfo=timezone.utc).isoformat()
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(f"""INSERT INTO basin_discharge VALUES ({','.join([ph] * 5)})
+                ON CONFLICT DO NOTHING""",
+                (basin, gauge.strip(), timestamp, amount, f"manual:{username}"))
+            return cursor.rowcount == 1
+    finally:
+        conn.close()
+
+
 def snapshot(day):
     """Compute on read so external inserts cannot leave stale derived values."""
     start = datetime.combine(valid_date(day), time(), tzinfo=timezone.utc)
@@ -196,6 +239,17 @@ def snapshot(day):
                 satellite[basin_id].append(
                     {"time": timestamp, "rainfall": amount, "product": product}
                 )
+        cur.execute(f"""SELECT basin_id, gauge_id, observation_time_utc, discharge_m3s, source
+                        FROM basin_discharge WHERE observation_time_utc >= {ph}
+                        AND observation_time_utc < {ph}
+                        ORDER BY observation_time_utc DESC, gauge_id""",
+                    (start.isoformat(), end.isoformat()))
+        discharge = {}
+        for basin_id, gauge, timestamp, amount, source in cur.fetchall():
+            if basin_id not in discharge:
+                discharge[basin_id] = {
+                    "gauge": gauge, "time": timestamp, "value": amount, "source": source,
+                }
         for basin in basins.values():
             hourly = []
             for hour in range(1, 25):
@@ -211,7 +265,8 @@ def snapshot(day):
                          peak=max((sum(g["hours"].values()) for g in reporting), default=None),
                          total=sum(v for v in hourly if v is not None)
                          if any(v is not None for v in hourly) else None,
-                         imerg=satellite[basin["id"]])
+                         imerg=satellite[basin["id"]],
+                         discharge=discharge.get(basin["id"]))
         return basins
     finally:
         conn.close()
