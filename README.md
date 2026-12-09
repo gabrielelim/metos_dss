@@ -24,6 +24,43 @@ database is `data/metos_form737.db`. The database user needs permission to
 create tables and read, insert, update and delete hydromet records. On a
 shared deployment, use persistent PostgreSQL storage and backups.
 
+The **Basin rainfall** tab shows the Tana, Mara and Yala whole-basin polygons
+and CSV catalogue gauges. It generates Thiessen weights in a local equal-area
+projection, separately for each basin; gauges outside the supplied polygons
+and the duplicate, unverified dashboard catalogue are excluded. Review
+coordinates and boundaries before using the results operationally.
+
+Enter an hourly accumulation with its **ending** date and hour in UTC; an
+entry at 00:00 belongs to the preceding UTC day. Active hydrologists and
+technologists can enter hourly observations using a signed server session.
+Duplicates are rejected. The top-bar date selects the UTC calendar day shown.
+Each hourly mean uses the available gauges' Thiessen weights, renormalized
+over reporting gauges. The daily total is the sum of available hourly means,
+and the peak is the largest available gauge total. Missing hours are not zero;
+totals and threshold indicators can be incomplete. Coverage counts gauges
+with at least one reading and separately shows how many have all 24 hours.
+The 15/30/50 mm thresholds are preliminary indicators, not issued flood
+warnings. Daily CSV values and weather-code estimates are never mixed with
+these hourly readings.
+
+Calculations are performed on database reads, including after a manual save,
+the **Sync DB** button, and the dashboard's 60-second refresh. The hourly
+table is `basin_hourly_rainfall`; external writers must use canonical UTC
+hour-ending timestamps such as `2026-01-01T01:00:00+00:00`, nonnegative finite
+millimetres, and a catalogue gauge identity. The basin tables use portable SQL
+and GeoJSON, not PostGIS or a TimescaleDB hypertable. TAHMO sync and the
+3-hourly IMERG satellite section are not connected yet.
+
+After changing station coordinates or basin boundaries, refresh both catalogues:
+
+```sh
+python -m metos.ingestion.hydromet
+python -m metos.ingestion.basin_rainfall
+```
+
+The second command regenerates geometries and weights transactionally without
+deleting hourly observations or changing configured basin thresholds.
+
 The **Rainfall & water level** tab lets users select a catalogue station and
 the UTC date in the top bar, view daily rainfall and water-level readings,
 and enter observations. Water levels are in metres relative to the required

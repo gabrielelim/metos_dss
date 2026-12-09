@@ -13,6 +13,9 @@ from plotly.subplots import make_subplots
 
 from metos.auth.rbac import authenticate_user, register_user
 from metos.dashboard.observations import prepare_observations
+from metos.ingestion.basin_rainfall import (
+    initialize_basin_monitor, save_hourly, snapshot as basin_snapshot,
+)
 from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.hydromet import initialize_default
 from metos.ingestion.hydromet_observations import (
@@ -1210,6 +1213,218 @@ def render_technologist_entry(session, active_nav, selected_station):
     )
 
 
+def basin_monitor_layout():
+    return html.Div([
+        dcc.Store(id="basin-refresh", data=0),
+        html.Div(id="basin-kpis", style={"display": "flex", "gap": "14px", "flexWrap": "wrap",
+                                         "marginTop": "16px"}),
+        html.Div([
+            html.Div([
+                html.Label("River basin"),
+                dcc.Dropdown(id="basin-selector",
+                             options=[{"label": x, "value": x} for x in ("Mara", "Tana", "Yala")],
+                             value="Tana", clearable=False),
+                dcc.Graph(id="basin-map"),
+            ], style={**CARD_STYLE, "flex": "11 1 540px", "minWidth": 0}),
+            html.Div([
+                html.Details(open=True, children=[
+                    html.Summary("Manual rainfall & database sync"),
+                    html.P("Hourly rainfall in mm, for the hour ending at the UTC time below. "
+                           "00:00 ends the previous day. The top-bar date selects the displayed "
+                           "day. Sign in as a hydrologist or technologist."),
+                    html.Label("Gauge"),
+                    dcc.Dropdown(id="basin-gauge", clearable=False),
+                    html.Label("End date (UTC)"),
+                    dcc.DatePickerSingle(id="basin-entry-date",
+                                         date=datetime.now(timezone.utc).date().isoformat()),
+                    html.Label("End time (UTC)", htmlFor="basin-entry-time"),
+                    dcc.Input(id="basin-entry-time", type="text", placeholder="12:00"),
+                    html.Label("Rainfall (mm)", htmlFor="basin-entry-value"),
+                    dcc.Input(id="basin-entry-value", type="number", min=0),
+                    html.Div([
+                        html.Button("Save hourly rainfall", id="basin-save", n_clicks=0),
+                        html.Button("Sync DB", id="basin-sync", n_clicks=0),
+                    ], style={"display": "flex", "gap": "10px", "marginTop": "12px"}),
+                    html.Div(id="basin-status", role="status"),
+                    html.P("TAHMO synchronization is not configured."),
+                ]),
+                dcc.Graph(id="basin-hyetograph"),
+                html.Details(children=[
+                    html.Summary("IMERG satellite estimates (3-hourly)"),
+                    html.P("Not connected. The public AWS IMERG dataset contains half-hourly "
+                           "rates; aggregation and basin coverage must be verified before use."),
+                ]),
+            ], style={**CARD_STYLE, "flex": "9 1 440px", "minWidth": 0}),
+        ], style={"display": "flex", "gap": "16px", "flexWrap": "wrap", "marginTop": "16px"}),
+        html.P("Preliminary indicators, not operational flood warnings. Thiessen weights use "
+               "CSV gauge coordinates; verify station identity, coverage, boundaries and thresholds. "
+               "Daily CSV totals and weather-code estimates are not mixed with hourly gauges."),
+    ])
+
+
+def basin_figures(basins, selected, day):
+    features = [{"type": "Feature", "id": key, "properties": {"name": key},
+                 "geometry": basin["geometry"]} for key, basin in basins.items()]
+    geojson = {"type": "FeatureCollection", "features": features}
+    fig = go.Figure()
+    for available in (False, True):
+        group = [b for b in basins.values() if (b["total"] is not None) == available]
+        if not group:
+            continue
+        fig.add_trace(go.Choroplethmap(
+            geojson=geojson, locations=[b["id"] for b in group],
+            z=[b["total"] if available else 0 for b in group],
+            colorscale="Blues" if available else [[0, "#cbd5e1"], [1, "#cbd5e1"]],
+            showscale=available, marker_opacity=0.55, marker_line_width=1,
+            customdata=[[b["id"], "", ""] for b in group],
+            hovertext=[b["id"] for b in group],
+            hovertemplate="%{hovertext}<br>" +
+                          ("Partial/complete total: %{z:.1f} mm" if available else "No hourly data")
+                          + "<extra></extra>",
+            colorbar={"title": "mm"},
+        ))
+    gauges = [g for b in basins.values() for g in b["gauges"]]
+    fig.add_trace(go.Scattermap(
+        lat=[g["lat"] for g in gauges], lon=[g["lon"] for g in gauges],
+        text=[g["name"] for g in gauges],
+        customdata=[[b["id"], g["source"], g["id"]]
+                    for b in basins.values() for g in b["gauges"]],
+        mode="markers", marker={"size": 8, "color": "#c8102e"},
+        hovertemplate="%{text}<extra></extra>", name="Gauge",
+    ))
+    fig.update_layout(map={"style": "open-street-map", "center": {"lat": 0, "lon": 37},
+                           "zoom": 5}, margin={"l": 0, "r": 0, "t": 0, "b": 0},
+                      height=620)
+    basin = basins[selected]
+    chart = make_subplots(specs=[[{"secondary_y": True}]])
+    hours = [(datetime.fromisoformat(day) + timedelta(hours=i)).isoformat() for i in range(1, 25)]
+    values = basin["hourly"]
+    cumulative, total = [], 0.0
+    for value in values:
+        if value is None:
+            cumulative.append(None)
+        else:
+            total += value
+            cumulative.append(total)
+    chart.add_trace(go.Bar(x=hours, y=values, name="Hourly areal rainfall (mm)"),
+                    secondary_y=False)
+    chart.add_trace(go.Scatter(x=hours, y=cumulative, name="Cumulative available rainfall (mm)",
+                               mode="lines+markers", connectgaps=False), secondary_y=True)
+    for threshold, color in zip(basin["thresholds"], ("#eab308", "#f97316", "#dc2626")):
+        chart.add_hline(y=threshold, line_dash="dash", line_color=color, secondary_y=True,
+                        annotation_text=f"{threshold:g} mm")
+    chart.update_layout(title=f"{selected} · hourly ending UTC · {day}", template="plotly_white",
+                        height=400, hovermode="x unified")
+    chart.update_yaxes(title_text="Hourly mm", secondary_y=False)
+    chart.update_yaxes(title_text="Cumulative mm (may be partial)", secondary_y=True)
+    return fig, chart
+
+
+@app.callback(
+    Output("basin-selector", "value"), Input("basin-map", "clickData"),
+    prevent_initial_call=True,
+)
+def choose_map_basin(click):
+    if click and click.get("points"):
+        data = click["points"][0].get("customdata")
+        if data and data[0] in ("Mara", "Tana", "Yala"):
+            return data[0]
+    return dash.no_update
+
+
+@app.callback(
+    Output("basin-gauge", "options"), Output("basin-gauge", "value"),
+    Input("basin-selector", "value"), Input("basin-map", "clickData"),
+    State("date-picker", "date"),
+)
+def choose_basin_gauges(basin, click, day):
+    basins = basin_snapshot(day)
+    gauges = basins.get(basin, {}).get("gauges", [])
+    options = [{"label": g["name"], "value": json.dumps([g["source"], g["id"]])}
+               for g in gauges]
+    if click and click.get("points"):
+        data = click["points"][0].get("customdata")
+        if data and len(data) == 3 and data[0] == basin:
+            value = json.dumps(data[1:])
+            if any(option["value"] == value for option in options):
+                return options, value
+    return options, options[0]["value"] if options else None
+
+
+@app.callback(
+    Output("basin-kpis", "children"), Output("basin-map", "figure"),
+    Output("basin-hyetograph", "figure"),
+    Input("basin-selector", "value"), Input("date-picker", "date"),
+    Input("basin-refresh", "data"), Input("observation-refresh", "n_intervals"),
+)
+def update_basin_monitor(selected, day, _sync, _timer):
+    basins = basin_snapshot(day)
+    if selected not in basins:
+        return [], go.Figure(), go.Figure()
+    basin = basins[selected]
+    total = basin["total"]
+    thresholds = basin["thresholds"]
+    level = ("NO DATA" if total is None else "SEVERE" if total >= thresholds[2]
+             else "WARNING" if total >= thresholds[1] else "WATCH" if total >= thresholds[0]
+             else "NORMAL")
+    partial = basin["complete"] < len(basin["gauges"]) or any(v is None for v in basin["hourly"])
+    detail = "Incomplete gauge coverage / hours" if partial else "All gauges report 24 hours"
+    cards = [
+        build_kpi_card("Areal rainfall · UTC day", f"{total:.1f} mm" if total is not None else "—",
+                       detail, "#0284c7"),
+        build_kpi_card("Peak gauge · UTC day",
+                       f"{basin['peak']:.1f} mm" if basin["peak"] is not None else "—",
+                       "Available hourly totals; may be incomplete", "#1d4ed8"),
+        build_kpi_card("Threshold indicator", level, "Preliminary; not an issued flood alert",
+                       "#c8102e"),
+        build_kpi_card("Reporting gauges", f"{basin['reporting']}/{len(basin['gauges'])}",
+                       f"{basin['complete']} gauges have all 24 hours", "#0f766e"),
+    ]
+    return cards, *basin_figures(basins, selected, day)
+
+
+def basin_writer():
+    if not server.secret_key or not has_request_context():
+        return None
+    username = server_session.get("basin_user")
+    if not isinstance(username, str) or not username:
+        return None
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        cur = conn.cursor()
+        cur.execute(f"""SELECT 1 FROM metos_users WHERE username = {ph}
+                        AND role IN ('hydrologist', 'technologist') AND is_active = 1""",
+                    (username,))
+        return username if cur.fetchone() else None
+    finally:
+        conn.close()
+
+
+@app.callback(
+    Output("basin-status", "children"), Output("basin-refresh", "data"),
+    Input("basin-save", "n_clicks"), Input("basin-sync", "n_clicks"),
+    State("basin-selector", "value"), State("basin-gauge", "value"),
+    State("basin-entry-date", "date"), State("basin-entry-time", "value"),
+    State("basin-entry-value", "value"), State("basin-refresh", "data"),
+    prevent_initial_call=True,
+)
+def save_basin_entry(_save, _sync, basin, station, day, clock, value, revision):
+    if ctx.triggered_id == "basin-sync":
+        return "Database refreshed. TAHMO is not configured.", (revision or 0) + 1
+    username = basin_writer()
+    if not username:
+        return "Sign in as a hydrologist or technologist; configure METOS_SESSION_SECRET.", dash.no_update
+    try:
+        source, station_id = parse_hydromet_station(station)
+        saved = save_hourly(basin, source, station_id, day, clock, value, username)
+    except ValueError as exc:
+        return str(exc), dash.no_update
+    if not saved:
+        return "An observation already exists; nothing was replaced.", dash.no_update
+    return "Hourly rainfall saved.", (revision or 0) + 1
+
+
 @app.callback(
     Output("hydromet-workspace", "children"),
     Input("active-nav-store", "data"),
@@ -1219,13 +1434,17 @@ def render_hydromet_workspace(active_nav, session):
     if active_nav != "hydromet":
         return None
     initialize_default()
+    initialize_basin_monitor()
     stations = list_hydromet_stations()
     options = [
         {"label": f"{name} ({'rainfall CSV' if source == 'rainfall_csv' else station_id})",
          "value": json.dumps([source, station_id])}
         for source, station_id, name in stations
     ]
-    return dcc.Tabs(value="monitor", children=[
+    return dcc.Tabs(value="basin", children=[
+        dcc.Tab(label="Basin rainfall", value="basin", children=[
+            basin_monitor_layout(),
+        ]),
         dcc.Tab(label="Weather-code monitor", value="monitor", children=[
             html.Div(id="hydromet-monitor"),
         ]),
@@ -1443,6 +1662,7 @@ def process_modal_auth(
         if session and session.get("role") in {"technologist", "hydrologist"}:
             if has_request_context() and server.secret_key:
                 server_session.clear()
+                server_session["basin_user"] = session["username"]
                 if session["role"] == "hydrologist":
                     server_session["hydromet_user"] = session["username"]
             return session, "", base_style
