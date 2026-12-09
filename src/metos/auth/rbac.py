@@ -10,30 +10,35 @@ ROLE_PERMISSIONS = {
         "label": "Technologists Team",
         "badge_color": "#0f766e",
         "can_fill_form": True,
+        "can_write_basin": True,
         "can_admin_system": False,
     },
     "forecaster": {
-        "label": "Forecasters Team",
+        "label": "Synoptic Forecasters",
         "badge_color": "#1d4ed8",
         "can_fill_form": False,
+        "can_write_basin": False,
         "can_admin_system": False,
     },
     "aviation": {
-        "label": "Aviation Forecasters Team",
+        "label": "Aviation Forecasters",
         "badge_color": "#0369a1",
         "can_fill_form": False,
+        "can_write_basin": False,
         "can_admin_system": False,
     },
     "hydrologist": {
         "label": "Hydrologists Team",
         "badge_color": "#7c3aed",
-        "can_fill_form": False,
+        "can_fill_form": True,
+        "can_write_basin": True,
         "can_admin_system": False,
     },
     "it_admin": {
         "label": "IT Team (Admin)",
         "badge_color": "#7c2d12",
         "can_fill_form": False,
+        "can_write_basin": False,
         "can_admin_system": True,
     },
 }
@@ -84,22 +89,31 @@ def init_users_table():
     conn.close()
 
 
-def authenticate_user(username: str, password: str) -> dict | None:
+def authenticate_user(
+    username: str, password: str, expected_role: str | None = None
+) -> dict | None:
     if not username or not password:
         return None
     init_users_table()
     conn, dialect = get_connection()
     ph = "%s" if dialect == "postgres" else "?"
-    cur = conn.cursor()
-    cur.execute(
-        f"SELECT username, full_name, password_hash, role, is_active FROM metos_users WHERE username = {ph};",
-        (username.strip().lower(),),
-    )
-    row = cur.fetchone()
-    conn.close()
+    ident = username.strip().lower()
+    try:
+        cur = conn.cursor()
+        fields = "username, full_name, password_hash, role, is_active"
+        cur.execute(f"SELECT {fields} FROM metos_users WHERE LOWER(username) = {ph};", (ident,))
+        rows = cur.fetchall()
+        if not rows:
+            cur.execute(f"SELECT {fields} FROM metos_users WHERE LOWER(full_name) = {ph};", (ident,))
+            rows = cur.fetchall()
+        row = rows[0] if len(rows) == 1 else None
+    finally:
+        conn.close()
 
     if row and row[4] == 1 and row[3] in ROLE_PERMISSIONS and check_password_hash(row[2], password):
         role = row[3]
+        if expected_role is not None and role != expected_role:
+            return None
         return {
             "username": row[0],
             "name": row[1],
@@ -135,7 +149,7 @@ def register_user(
     try:
         cursor = conn.cursor()
         cursor.execute(
-            f"SELECT 1 FROM metos_users WHERE username = {placeholder};",
+            f"SELECT 1 FROM metos_users WHERE LOWER(username) = {placeholder};",
             (normalized_username,),
         )
         if cursor.fetchone():

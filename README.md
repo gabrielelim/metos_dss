@@ -118,6 +118,12 @@ or changed. Without it, viewing works but saving is disabled. Use HTTPS and
 replace the prototype default passwords before any shared deployment. Other
 existing dashboard actions still use prototype browser-side authorization.
 
+Sign in with a username or an unambiguous full name and select the account's
+operational role. If several accounts share a full name, use the username.
+Self-registration is limited to technologists; other roles must be provisioned
+by an administrator. Technologists and hydrologists can access Form 737 entry
+and write basin observations.
+
 To explicitly refresh after changing the CSV or basin files, run:
 
 ```sh

@@ -115,16 +115,20 @@ class ObservationDashboardTests(unittest.TestCase):
         self.assertIn("Technologist Synoptic", panel.children[0].children[0].children)
         prompt = render_technologist_entry(None, "technologist", "HKNW")
         self.assertIn("Sign in", prompt.children[1].children)
+        hydro = render_technologist_entry(
+            {"username": "hydro", "role": "hydrologist"}, "technologist", "HKNW"
+        )
+        self.assertIn("Technologist Synoptic", hydro.children[0].children[0].children)
 
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
-    def test_hydrologist_sidebar_is_limited_to_hydromet(self):
+    def test_hydrologist_sidebar_includes_form_entry(self):
         active, buttons, title = switch_sidebar_nav(
             0, 0, 0, 0, 0, 0,
             {"username": "hydro", "role": "hydrologist"},
             "meteograms",
         )
         self.assertEqual(active, "hydromet")
-        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons), 2)
         self.assertIn("Hydromet", title)
 
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
@@ -153,8 +157,9 @@ class ObservationDashboardTests(unittest.TestCase):
     def test_hydrologist_sign_in_is_accepted(self, authenticate):
         authenticate.return_value = {"username": "hydro", "role": "hydrologist"}
         session, feedback, _style = process_modal_auth(
-            1, 0, "hydro", "Hydro@2026", None, None, None, None
+            1, 0, "hydro", "password", "hydrologist", None, None, None, None
         )
+        authenticate.assert_called_once_with("hydro", "password", expected_role="hydrologist")
         self.assertEqual(session["role"], "hydrologist")
         self.assertEqual(feedback, "")
 
@@ -163,10 +168,27 @@ class ObservationDashboardTests(unittest.TestCase):
     def test_aviation_sign_in_is_accepted(self, authenticate):
         authenticate.return_value = {"username": "aviation", "role": "aviation"}
         session, feedback, _style = process_modal_auth(
-            1, 0, "aviation", "AviationPassword", None, None, None, None
+            1, 0, "aviation", "AviationPassword", "aviation", None, None, None, None
         )
         self.assertEqual(session["role"], "aviation")
         self.assertEqual(feedback, "")
+
+    @patch("metos.dashboard.app.authenticate_user")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="modal-signin-submit"))
+    def test_sign_in_requires_a_valid_selected_role(self, authenticate):
+        _, feedback, _ = process_modal_auth(1, 0, "hydro", "password", None, None, None, None, None)
+        self.assertIn("role", feedback)
+        authenticate.assert_not_called()
+
+    @patch("metos.dashboard.app.save_observation")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="submit-obs-btn"))
+    def test_hydrologist_can_submit_form(self, save):
+        _, message = handle_data_entry(
+            1, 0, {"role": "hydrologist"}, 0, "2026-12-05", "HKNA", "1200",
+            20, None, None, None, None, None, "", None,
+        )
+        save.assert_called_once()
+        self.assertIn("Saved", message)
 
     def test_region_change_updates_invalid_station_selection(self):
         options, selected = filter_station_dropdown("COASTAL", "HKNW")

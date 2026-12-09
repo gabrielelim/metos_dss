@@ -473,7 +473,7 @@ def build_technologist_entry_panel(session: dict, selected_station="HKNA"):
                         value="tab-spreadsheet",
                         children=[
                             html.P(
-                                "Upload CSV or XLSX with station, lat, lon, and Day1…DayN columns. "
+                                "Technologists can upload CSV or XLSX with station, lat, lon, and Day1…DayN columns. "
                                 "Day1 is January 1 of the selected UTC year; blank, -, and 9999 "
                                 "values are treated as missing.",
                                 style={"fontSize": "12px", "color": THEME["text_muted"]},
@@ -1222,7 +1222,7 @@ app.layout = html.Div(
                             ],
                         ),
                         html.P(
-                            "Use your MetOS username and password.",
+                            "Use your MetOS username or full name and password.",
                             style={"fontSize": "14px", "color": THEME["text_muted"]},
                         ),
                         dcc.Tabs(
@@ -1233,10 +1233,30 @@ app.layout = html.Div(
                                     label="Sign in",
                                     value="signin",
                                     children=[
+                                        html.Label(
+                                            "Operational Desk / Role",
+                                            style={"display": "block", "fontSize": "12px",
+                                                   "fontWeight": "600", "marginTop": "14px"},
+                                        ),
+                                        dcc.Dropdown(
+                                            id="modal-signin-role",
+                                            options=[
+                                                {"label": "Technologist (Records & Form 737)", "value": "technologist"},
+                                                {"label": "Hydrologist (Basin Rainfall & River DSS)", "value": "hydrologist"},
+                                                {"label": "Aviation Forecaster (Aerodromes)", "value": "aviation"},
+                                                {"label": "Synoptic Forecaster (Form 737 & NWP)", "value": "forecaster"},
+                                                {"label": "IT Admin (System Management)", "value": "it_admin"},
+                                            ],
+                                            value="technologist",
+                                            clearable=False,
+                                            style={"marginTop": "4px"},
+                                        ),
                                         dcc.Input(
                                             id="modal-signin-user",
                                             type="text",
-                                            placeholder="Username",
+                                            placeholder="Username or Full Name",
+                                            autoComplete="username",
+                                            n_submit=0,
                                             style={
                                                 "width": "100%",
                                                 "marginTop": "16px",
@@ -1248,6 +1268,8 @@ app.layout = html.Div(
                                             id="modal-signin-pass",
                                             type="password",
                                             placeholder="Password",
+                                            autoComplete="current-password",
+                                            n_submit=0,
                                             style={
                                                 "width": "100%",
                                                 "marginTop": "8px",
@@ -1256,10 +1278,16 @@ app.layout = html.Div(
                                             },
                                         ),
                                         html.Button(
-                                            "Sign in",
+                                            "Open workspace",
                                             id="modal-signin-submit",
                                             n_clicks=0,
-                                            style={"marginTop": "12px", "padding": "9px 16px"},
+                                            style={
+                                                "width": "100%", "marginTop": "12px",
+                                                "padding": "10px 16px", "backgroundColor": "#0d2124",
+                                                "color": "white", "border": "none",
+                                                "borderRadius": "6px", "fontWeight": "600",
+                                                "cursor": "pointer",
+                                            },
                                         ),
                                     ],
                                 ),
@@ -1271,6 +1299,7 @@ app.layout = html.Div(
                                             id="modal-signup-name",
                                             type="text",
                                             placeholder="Full name",
+                                            autoComplete="name",
                                             style={
                                                 "width": "100%",
                                                 "marginTop": "16px",
@@ -1282,6 +1311,7 @@ app.layout = html.Div(
                                             id="modal-signup-user",
                                             type="text",
                                             placeholder="Username",
+                                            autoComplete="username",
                                             style={
                                                 "width": "100%",
                                                 "marginTop": "8px",
@@ -1293,6 +1323,7 @@ app.layout = html.Div(
                                             id="modal-signup-pass",
                                             type="password",
                                             placeholder="Password (12+ characters)",
+                                            autoComplete="new-password",
                                             style={
                                                 "width": "100%",
                                                 "marginTop": "8px",
@@ -1314,7 +1345,13 @@ app.layout = html.Div(
                                             "Create account",
                                             id="modal-signup-submit",
                                             n_clicks=0,
-                                            style={"marginTop": "12px", "padding": "9px 16px"},
+                                            style={
+                                                "width": "100%", "marginTop": "12px",
+                                                "padding": "10px 16px", "backgroundColor": "#0f766e",
+                                                "color": "white", "border": "none",
+                                                "borderRadius": "6px", "fontWeight": "600",
+                                                "cursor": "pointer",
+                                            },
                                         ),
                                     ],
                                 ),
@@ -1366,7 +1403,7 @@ def switch_sidebar_nav(
         ("Technologist Entry", "✍️", "technologist"),
     ]
     role_nav = {
-        "hydrologist": ("hydromet",),
+        "hydrologist": ("hydromet", "technologist"),
         "aviation": ("aviation",),
         "forecaster": ("meteograms", "aviation", "forecasters", "climate"),
         "technologist": ("meteograms", "aviation", "hydromet", "forecasters", "climate", "technologist"),
@@ -1409,11 +1446,11 @@ def switch_sidebar_nav(
 def render_technologist_entry(session, active_nav, selected_station):
     if active_nav != "technologist":
         return None
-    if session and session.get("role") == "technologist":
+    if session and ROLE_PERMISSIONS.get(session.get("role"), {}).get("can_fill_form"):
         return build_technologist_entry_panel(session, selected_station or "HKNA")
     return html.Div(
         style=CARD_STYLE,
-        children=[html.H4("Technologist entry"), html.P("Sign in as a technologist to enter observations.")],
+        children=[html.H4("Technologist entry"), html.P("Sign in as a technologist or hydrologist to enter observations.")],
     )
 
 
@@ -1749,10 +1786,11 @@ def basin_writer():
     ph = "%s" if dialect == "postgres" else "?"
     try:
         cur = conn.cursor()
-        cur.execute(f"""SELECT 1 FROM metos_users WHERE username = {ph}
-                        AND role IN ('hydrologist', 'technologist') AND is_active = 1""",
+        cur.execute(f"""SELECT role FROM metos_users WHERE username = {ph}
+                        AND is_active = 1""",
                     (username,))
-        return username if cur.fetchone() else None
+        row = cur.fetchone()
+        return username if row and ROLE_PERMISSIONS.get(row[0], {}).get("can_write_basin") else None
     finally:
         conn.close()
 
@@ -2072,6 +2110,7 @@ def toggle_auth_modal(open_clicks, _close_clicks, session):
     Input("modal-signup-submit", "n_clicks"),
     State("modal-signin-user", "value"),
     State("modal-signin-pass", "value"),
+    State("modal-signin-role", "value"),
     State("modal-signup-name", "value"),
     State("modal-signup-user", "value"),
     State("modal-signup-pass", "value"),
@@ -2083,6 +2122,7 @@ def process_modal_auth(
     _signup_clicks,
     signin_user,
     signin_pass,
+    signin_role,
     signup_name,
     signup_user,
     signup_pass,
@@ -2094,7 +2134,9 @@ def process_modal_auth(
         color = "#166534" if success else "#b91c1c"
         return dash.no_update, message, {**base_style, "color": color}
     if ctx.triggered_id == "modal-signin-submit":
-        session = authenticate_user(signin_user, signin_pass)
+        if signin_role not in ROLE_PERMISSIONS:
+            return dash.no_update, "Select a valid role.", {**base_style, "color": "#b91c1c"}
+        session = authenticate_user(signin_user, signin_pass, expected_role=signin_role)
         if session and session.get("role") in ROLE_PERMISSIONS:
             if has_request_context() and server.secret_key:
                 server_session.clear()
@@ -2186,8 +2228,8 @@ def handle_data_entry(
     weather,
     raw_text,
 ):
-    if not session or session.get("role") != "technologist":
-        return dash.no_update, "Sign in as Technologist to save observations."
+    if not session or not ROLE_PERMISSIONS.get(session.get("role"), {}).get("can_fill_form"):
+        return dash.no_update, "Sign in as a technologist or hydrologist to save observations."
     if ctx.triggered_id == "submit-obs-btn" and _manual:
         if not any(value is not None for value in (temp, dew, wind_dir, wind_speed, qnh, oktas)) and not weather:
             return dash.no_update, "Enter at least one observation before saving."
@@ -2257,8 +2299,8 @@ def handle_data_entry(
     prevent_initial_call=True,
 )
 def handle_synop_entry(_preview, _save, raw, selected_date, session, preview, sync_count):
-    if not session or session.get("role") != "technologist":
-        return None, None, "Sign in as Technologist to save observations.", dash.no_update
+    if not session or not ROLE_PERMISSIONS.get(session.get("role"), {}).get("can_fill_form"):
+        return None, None, "Sign in as a technologist or hydrologist to save observations.", dash.no_update
     if ctx.triggered_id == "save-synop-btn" and (
         not preview or preview != {"raw": raw, "date": selected_date}
     ):
