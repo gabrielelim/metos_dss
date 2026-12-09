@@ -61,6 +61,14 @@ server.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax"
 
 REGIONS = ["ALL", *dict.fromkeys(station["region"] for station in FORM_737_STATIONS)]
 HOURS_LIST = [f"{hour:02d}00" for hour in range(24)]
+
+# Power-law rating curve parameters Q = a * (H - h0)^b for automatic discharge estimation
+BASIN_RATING_CURVES = {
+    "Tana": {"a": 38.0, "b": 1.78, "h0": 0.50, "watch_m": 3.4, "warn_m": 4.4, "crit_m": 5.4},
+    "Mara": {"a": 22.5, "b": 1.70, "h0": 0.35, "watch_m": 2.8, "warn_m": 3.6, "crit_m": 4.5},
+    "Yala": {"a": 18.4, "b": 1.68, "h0": 0.30, "watch_m": 2.6, "warn_m": 3.4, "crit_m": 4.2},
+}
+
 THEME = {
     "bg": "#f4f6f8",
     "surface": "#ffffff",
@@ -79,6 +87,15 @@ CARD_STYLE = {
     "padding": "16px 20px",
     "boxShadow": "0 1px 3px rgba(15, 23, 42, 0.04)",
 }
+
+
+def compute_rating_discharge(basin_name: str, level_m: float | None) -> float | None:
+    """Computes Q = a * (H - h0)^b when water level is known without a direct Q measurement."""
+    if level_m is None or basin_name not in BASIN_RATING_CURVES:
+        return None
+    rc = BASIN_RATING_CURVES[basin_name]
+    effective_head = max(0.0, float(level_m) - rc["h0"])
+    return round(rc["a"] * (effective_head ** rc["b"]), 1)
 
 
 def classify_flight_category(oktas: int, wx: str, wind_speed: float) -> tuple[str, str, str]:
@@ -209,7 +226,13 @@ def build_kpi_card(title: str, value: str, subtitle: str, accent: str = "#0f172a
             ),
             html.Div(
                 value,
-                style={"fontSize": "24px", "fontWeight": "700", "color": accent, "margin": "4px 0"},
+                style={
+                    "fontSize": "24px",
+                    "fontWeight": "700",
+                    "fontVariantNumeric": "tabular-nums",
+                    "color": accent,
+                    "margin": "4px 0",
+                },
             ),
             html.Div(subtitle, style={"fontSize": "11px", "color": THEME["text_muted"]}),
         ],
