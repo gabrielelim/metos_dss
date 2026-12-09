@@ -1682,6 +1682,63 @@ def update_basin_monitor(selected, day, _sync, _timer):
     return cards, *basin_figures(basins, selected, day)
 
 
+@app.callback(
+    Output("hydromet-copilot-output", "children"),
+    Input("cp-basin-bulletin", "n_clicks"),
+    Input("cp-basin-rank", "n_clicks"),
+    Input("cp-basin-audit", "n_clicks"),
+    Input("basin-selector", "value"),
+    Input("date-picker", "date"),
+    Input("basin-refresh", "data"),
+)
+def run_hydromet_copilot(_n_bul, _n_rank, _n_aud, selected, day, _refresh):
+    basins = basin_snapshot(day)
+    if selected not in basins:
+        return "Select a river basin to generate hydrological products."
+    b = basins[selected]
+    total = b["total"]
+    thresholds = b["thresholds"]
+    status = (
+        "NO DATA" if total is None
+        else "SEVERE" if total >= thresholds[2]
+        else "WARNING" if total >= thresholds[1]
+        else "WATCH" if total >= thresholds[0]
+        else "NORMAL"
+    )
+    trig = ctx.triggered_id
+
+    if trig == "cp-basin-rank":
+        lines = ["**Multi-Basin Operational Ranking (UTC Day):**\n"]
+        ranked = sorted(basins.values(),
+                        key=lambda x: x["total"] if x["total"] is not None else -1.0,
+                        reverse=True)
+        for item in ranked:
+            t_str = f"{item['total']:.1f} mm" if item["total"] is not None else "No data"
+            lines.append(f"- **{item['id']} Basin:** Areal Rain **{t_str}** | "
+                         f"Reporting Gauges: {item['reporting']}/{len(item['gauges'])}")
+        return "\n".join(lines)
+
+    if trig == "cp-basin-audit":
+        return (
+            f"**Gauge Network Coverage Audit — {selected} Basin ({day} UTC):**\n"
+            f"- **Active Reporting Gauges:** {b['reporting']} of {len(b['gauges'])} mapped stations.\n"
+            f"- **24-Hour Complete Records:** {b['complete']} gauges have full hourly telemetry.\n"
+            f"- **Interpolation Note:** Missing stations are dynamically re-normalized in Thiessen weights."
+        )
+
+    rain_str = f"{total:.1f} mm" if total is not None else "No hourly gauge total recorded"
+    peak_str = f"{b['peak']:.1f} mm" if b["peak"] is not None else "N/A"
+    return (
+        f"**KMD DAILY HYDROMET BASIN BULLETIN — {selected.upper()} BASIN ({day} UTC)**\n"
+        f"- **Alert Status:** **{status}** (Watch: {thresholds[0]:g} mm | "
+        f"Warning: {thresholds[1]:g} mm | Severe: {thresholds[2]:g} mm)\n"
+        f"- **Calculated Areal Rainfall:** **{rain_str}** (Peak gauge: {peak_str} | "
+        f"{b['reporting']}/{len(b['gauges'])} gauges active).\n"
+        f"- **Operational Guidance:** Cross-check hourly gauge accumulations against GPM IMERG "
+        f"3-hourly periods and monitor downstream river stage."
+    )
+
+
 def basin_writer():
     if not server.secret_key or not has_request_context():
         return None
