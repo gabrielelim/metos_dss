@@ -75,8 +75,9 @@ about four hours after observation. NASA's half-hour `precipitation` rate
 (mm/hour) is converted to depth and accumulated into eight 3-hour estimates.
 Each basin mean uses valid IMERG grid-cell centers within its polygon, weighted
 by the cosine of latitude. A 3-hour estimate is left missing unless all six
-half-hour samples are available; an incomplete sync never replaces the existing
-cache. The chart keeps satellite estimates separate from gauge measurements.
+half-hour samples are available; a partial sync retains previously cached
+complete periods. The IMERG KPI sums available periods and clearly labels
+partial days. The chart keeps satellite estimates separate from gauge measurements.
 This is a preliminary gridded estimate, not a flood warning or a substitute for
 reviewing source quality and coverage. See the [NASA GPM IMERG Early V07
 catalog entry](https://www.earthdata.nasa.gov/data/catalog/ges-disc-gpm-3imerghhe-07).

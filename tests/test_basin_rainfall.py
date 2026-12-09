@@ -107,19 +107,20 @@ class BasinRainfallTests(unittest.TestCase):
         with patch("metos.dashboard.app.basin_snapshot", side_effect=snapshot):
             cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
             self.assertEqual([card.children[0].children for card in cards], [
-                "Areal rainfall · UTC day", "Outlet stage", "Outlet discharge · Q",
+                "Areal rainfall · UTC day", "IMERG rainfall · UTC day",
+                "Outlet stage", "Outlet discharge · Q",
                 "Flood status", "Flood warning", "Gauge coverage",
             ])
-            self.assertEqual([cards[i].children[1].children for i in (0, 1, 2, 3, 4, 5)],
-                             ["—", "—", "—", "NO DATA", "—", "0/2"])
+            self.assertEqual([card.children[1].children for card in cards],
+                             ["—", "—", "—", "—", "NO DATA", "—", "0/2"])
             save_hourly("Tana", "csv", "a", "2026-01-01", "01:00", 31, "user")
             cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 1, 0)
             self.assertEqual(cards[0].children[1].children, "31.0 mm")
             self.assertIn("peak gauge 31.0 mm", cards[0].children[2].children)
-            self.assertEqual(cards[3].children[1].children, "WARNING")
-            self.assertIn("incomplete rainfall", cards[3].children[2].children)
-            self.assertIn("stage not assessed", cards[3].children[2].children)
-            self.assertEqual(cards[5].children[1].children, "1/2")
+            self.assertEqual(cards[4].children[1].children, "WARNING")
+            self.assertIn("incomplete rainfall", cards[4].children[2].children)
+            self.assertIn("stage not assessed", cards[4].children[2].children)
+            self.assertEqual(cards[6].children[1].children, "1/2")
 
     def test_weighted_imerg_grid_ignores_outside_cells(self):
         from shapely.geometry import box
@@ -172,6 +173,10 @@ class BasinRainfallTests(unittest.TestCase):
         self.assertEqual(len(satellite), 8)
         self.assertEqual(satellite[0]["rainfall"], 6)
         self.assertIsNone(satellite[2]["rainfall"])
+        with patch("metos.dashboard.app.basin_snapshot", side_effect=snapshot):
+            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 1, 0)
+            self.assertEqual(cards[1].children[1].children, "42.0 mm")
+            self.assertEqual(cards[1].children[2].children, "7/8 three-hour periods · partial")
         self.assertEqual(len(basin_figures(
             {"Tana": snapshot("2026-01-01")["Tana"]}, "Tana", "2026-01-01"
         )[1].data), 3)
@@ -180,11 +185,20 @@ class BasinRainfallTests(unittest.TestCase):
             with patch.object(earthaccess, "login") as login, \
                     patch.object(earthaccess, "search_data", return_value=[object()]), \
                     patch("metos.ingestion.basin_rainfall._read_imerg_half_hours",
-                          return_value=observations[:-1]):
+                          return_value=observations[:6]):
                 login.return_value.authenticated = True
-                with self.assertRaisesRegex(ImergSyncError, "incomplete or irregular"):
+                self.assertEqual(sync_imerg("Tana", "2026-01-01"), 1)
+        self.assertEqual(snapshot("2026-01-01")["Tana"]["imerg"], satellite)
+
+        with patch.dict("os.environ", {"EARTHDATA_TOKEN": "test-token"}):
+            with patch.object(earthaccess, "login") as login, \
+                    patch.object(earthaccess, "search_data", return_value=[object()]), \
+                    patch("metos.ingestion.basin_rainfall._read_imerg_half_hours",
+                          return_value=[observations[0], observations[0]]):
+                login.return_value.authenticated = True
+                with self.assertRaisesRegex(ImergSyncError, "duplicate or irregular"):
                     sync_imerg("Tana", "2026-01-01")
-        self.assertEqual(len(snapshot("2026-01-01")["Tana"]["imerg"]), 8)
+        self.assertEqual(snapshot("2026-01-01")["Tana"]["imerg"], satellite)
 
     def test_sync_requires_server_side_earthdata_credentials(self):
         with patch.dict("os.environ", {}, clear=True):

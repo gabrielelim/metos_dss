@@ -1397,9 +1397,16 @@ def update_basin_monitor(selected, day, _sync, _timer):
     detail = "Incomplete gauge coverage / hours" if partial else "All gauges report 24 hours"
     if basin["peak"] is not None:
         detail += f" · peak gauge {basin['peak']:.1f} mm"
+    imerg = [record["rainfall"] for record in basin["imerg"] if record["rainfall"] is not None]
+    imerg_detail = (f"{len(imerg)}/8 three-hour periods"
+                    + (" · partial" if len(imerg) < 8 else "")
+                    if basin["imerg"] else "Not synced for this basin and date")
     cards = [
         build_kpi_card("Areal rainfall · UTC day", f"{total:.1f} mm" if total is not None else "—",
                        detail, "#0284c7"),
+        build_kpi_card("IMERG rainfall · UTC day",
+                       f"{sum(imerg):.1f} mm" if imerg else "—",
+                       imerg_detail, "#7c3aed"),
         build_kpi_card("Outlet stage", "—", "No verified outlet gauge configured", "#0f766e"),
         build_kpi_card("Outlet discharge · Q", "—", "No discharge source configured", "#1d4ed8"),
         build_kpi_card("Flood status", level,
@@ -1450,7 +1457,8 @@ def save_basin_entry(_save, _sync, _imerg_sync, basin, station, entry_day, clock
             count = sync_imerg(basin, selected_day)
         except ImergSyncError as exc:
             return str(exc), dash.no_update
-        return f"IMERG refreshed: {count}/8 three-hour periods available.", (revision or 0) + 1
+        return (f"IMERG sync: {count}/8 complete periods received; previous complete "
+                "periods are retained."), (revision or 0) + 1
     if ctx.triggered_id == "basin-sync":
         return "Database refreshed. TAHMO is not configured.", (revision or 0) + 1
     username = basin_writer()

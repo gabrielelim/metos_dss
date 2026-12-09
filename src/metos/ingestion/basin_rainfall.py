@@ -325,16 +325,15 @@ def sync_imerg(basin_id, day):
 
     day_samples = [(stamp, rate) for stamp, rate in half_hours if stamp.date() == observed]
     day_samples.sort(key=lambda item: item[0])
-    if (len(day_samples) != 48 or
-            len({stamp for stamp, _ in day_samples}) != 48 or
+    if (len({stamp for stamp, _ in day_samples}) != len(day_samples) or
             any(stamp.minute not in (0, 30) or stamp.second or stamp.microsecond
-                for stamp, _ in day_samples) or
-            any(later[0] - earlier[0] != timedelta(minutes=30)
-                for earlier, later in zip(day_samples, day_samples[1:]))):
+                for stamp, _ in day_samples)):
         raise ImergSyncError(
-            f"IMERG returned an incomplete or irregular set of half-hour files for {day}; "
+            f"IMERG returned duplicate or irregular half-hour files for {day}; "
             "the existing satellite cache was not changed."
         )
+    if not day_samples:
+        raise ImergSyncError(f"No {IMERG_PRODUCT} granules are available for {day} yet.")
     by_period = {}
     for stamp, rate in day_samples:
         slot = stamp.hour // 3
@@ -355,11 +354,15 @@ def sync_imerg(basin_id, day):
     try:
         with conn:
             cursor = conn.cursor()
-            cursor.execute(f"""DELETE FROM basin_imerg_3hourly
-                WHERE basin_id = {ph} AND end_time_utc > {ph} AND end_time_utc <= {ph}""",
-                           (basin_id, start.isoformat(), finish.isoformat()))
             cursor.executemany(f"""INSERT INTO basin_imerg_3hourly
-                VALUES ({','.join([ph] * 5)})""", periods)
+                VALUES ({','.join([ph] * 5)})
+                ON CONFLICT (basin_id, end_time_utc) DO UPDATE SET
+                    rainfall_mm = COALESCE(excluded.rainfall_mm, basin_imerg_3hourly.rainfall_mm),
+                    product = CASE WHEN excluded.rainfall_mm IS NOT NULL
+                                   THEN excluded.product ELSE basin_imerg_3hourly.product END,
+                    updated_at = CASE WHEN excluded.rainfall_mm IS NOT NULL
+                                      THEN excluded.updated_at ELSE basin_imerg_3hourly.updated_at END
+                """, periods)
     finally:
         conn.close()
     return sum(amount is not None for _, _, amount, _, _ in periods)
