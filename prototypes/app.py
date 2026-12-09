@@ -395,14 +395,7 @@ body {
   align-items: center; justify-content: space-between; padding: 0 5.5%; gap: 20px;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
-.brand-mark {
-  width: 36px; height: 36px; border-radius: 11px; background: #21565d;
-  display: grid; place-items: center; color: #8fe0dc; font-size: 19px;
-  position: relative;
-}
-.brand-gear { position: absolute; line-height: 1; }
-.brand-gear-primary { left: 4px; top: 4px; font-size: 20px; }
-.brand-gear-secondary { right: 3px; bottom: 3px; color: #d3e2e3; font-size: 13px; }
+.brand-logo { width: 40px; height: 40px; object-fit: contain; flex: 0 0 auto; }
 .brand-name { font-size: 15px; font-weight: 700; }
 .brand-subtitle { color: #b7cacc; font-size: 10px; margin-top: 3px; letter-spacing: .08em; }
 .top-meta { display: flex; align-items: center; gap: 18px; color: #d3e2e3; font-size: 11px; }
@@ -631,10 +624,11 @@ login_screen = html.Div([
 dashboard_screen = html.Div([
     html.Header([
         html.Div([
-            html.Div([
-                html.Span("⚙", className="brand-gear brand-gear-primary"),
-                html.Span("⚙", className="brand-gear brand-gear-secondary"),
-            ], className="brand-mark"),
+            html.Img(
+                src=app.get_asset_url("metos_logo.png"),
+                alt="MetOS logo",
+                className="brand-logo",
+            ),
             html.Div([
                 html.Div("Meteorological Operating System", className="brand-name"),
                 html.Div("MetOS · KENYA RIVER BASINS", className="brand-subtitle"),
