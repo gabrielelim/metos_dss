@@ -18,6 +18,12 @@ ROLE_PERMISSIONS = {
         "can_fill_form": False,
         "can_admin_system": False,
     },
+    "aviation": {
+        "label": "Aviation Forecasters Team",
+        "badge_color": "#0369a1",
+        "can_fill_form": False,
+        "can_admin_system": False,
+    },
     "hydrologist": {
         "label": "Hydrologists Team",
         "badge_color": "#7c3aed",

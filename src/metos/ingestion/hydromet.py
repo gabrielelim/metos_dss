@@ -1,11 +1,19 @@
 """Build a station-to-basin catalogue from the supplied spatial data."""
 
 import argparse
+import base64
+import binascii
 import csv
+import io
 import math
+import re
+import zipfile
+from datetime import date, timedelta
 from pathlib import Path
 
+import pandas as pd
 import shapefile
+from openpyxl.utils.exceptions import InvalidFileException
 from shapely.geometry import Point, shape
 
 from metos.ingestion.hydromet_observations import (
@@ -15,6 +23,10 @@ from metos.ingestion.hydromet_observations import (
 )
 from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.storage import get_connection
+
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_UPLOAD_ROWS = 10_000
+UPLOAD_SOURCE = "spreadsheet"
 
 
 def load_stations(path):
@@ -177,6 +189,158 @@ def initialize_default():
     conn, dialect = get_connection()
     try:
         return initialize(conn, dialect, Path("data/Year2026.csv"), Path("BASINS"))
+    finally:
+        conn.close()
+
+
+def import_standardized_upload(contents, filename, year):
+    """Persist a standardized station/rainfall sheet and refresh its basin mappings."""
+    if not isinstance(filename, str):
+        raise TypeError("The uploaded filename must be text.")
+    safe_filename = Path(filename.replace("\\", "/")).name
+    suffix = Path(safe_filename).suffix.lower()
+    if not safe_filename or len(safe_filename) > 255 or suffix not in {".csv", ".xlsx"}:
+        raise ValueError("Upload a CSV or XLSX file.")
+    if not isinstance(contents, str) or "," not in contents:
+        raise ValueError("The uploaded file is empty or invalid.")
+    header, encoded = contents.split(",", 1)
+    if ";base64" not in header or len(encoded) > ((MAX_UPLOAD_BYTES + 2) // 3) * 4:
+        raise ValueError("The upload must be a base64-encoded file no larger than 10 MB.")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("The uploaded file is not valid base64 data.") from None
+    if not raw or len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError("The uploaded file must be between 1 byte and 10 MB.")
+
+    try:
+        selected_year = int(year)
+        last_day = (date(selected_year + 1, 1, 1) - date(selected_year, 1, 1)).days
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Choose a valid year from the selected UTC date.") from None
+
+    try:
+        frame = (
+            pd.read_csv(io.BytesIO(raw), nrows=MAX_UPLOAD_ROWS + 1)
+            if suffix == ".csv"
+            else pd.read_excel(io.BytesIO(raw), engine="openpyxl")
+        )
+    except (
+        InvalidFileException,
+        pd.errors.ParserError,
+        UnicodeDecodeError,
+        ValueError,
+        zipfile.BadZipFile,
+    ) as exc:
+        raise ValueError("Could not read the uploaded spreadsheet.") from exc
+    if len(frame) > MAX_UPLOAD_ROWS or len(frame.columns) > 400:
+        raise ValueError("The spreadsheet exceeds the 10,000-row or 400-column limit.")
+
+    columns = [str(column).strip().lower() for column in frame.columns]
+    if len(columns) != len(set(columns)):
+        raise ValueError("The spreadsheet contains duplicate column names.")
+    frame.columns = columns
+    if not {"station", "lat", "lon"}.issubset(frame.columns):
+        raise ValueError("Required columns are station, lat, and lon.")
+    day_columns = []
+    for column in columns:
+        match = re.fullmatch(r"day(\d+)", column)
+        if match:
+            day_columns.append((int(match.group(1)), column))
+    day_columns.sort()
+    days = [day for day, _ in day_columns]
+    if not day_columns or len(days) != len(set(days)):
+        raise ValueError("Include unique daily rainfall columns named Day1, Day2, and so on.")
+    if any(day < 1 or day > last_day for day in days):
+        raise ValueError(f"Day columns must be between Day1 and Day{last_day} for {selected_year}.")
+
+    stations, observations = [], []
+    seen_names = set()
+    for line, (_, row) in enumerate(frame.iterrows(), start=2):
+        raw_name = row["station"]
+        if pd.isna(raw_name) or not str(raw_name).strip():
+            if any(not pd.isna(row[field]) for field in ("lat", "lon")):
+                raise ValueError(f"Row {line}: coordinates require a station name.")
+            continue
+        name = str(raw_name).strip()
+        key = name.casefold()
+        if key in seen_names:
+            raise ValueError(f"Row {line}: duplicate station name {name!r}.")
+        seen_names.add(key)
+        try:
+            latitude, longitude = float(row["lat"]), float(row["lon"])
+        except (TypeError, ValueError):
+            raise ValueError(f"Row {line}: invalid coordinates for {name!r}.") from None
+        if not (
+            math.isfinite(latitude)
+            and math.isfinite(longitude)
+            and -90 <= latitude <= 90
+            and -180 <= longitude <= 180
+        ):
+            raise ValueError(f"Row {line}: coordinates out of range for {name!r}.")
+
+        station_id = key
+        stations.append(
+            (UPLOAD_SOURCE, station_id, name, None, None, latitude, longitude, "standardized upload")
+        )
+        for day_number, column in day_columns:
+            cell = row[column]
+            if pd.isna(cell) or str(cell).strip() in ("", "-", "9999"):
+                continue
+            try:
+                amount = float(cell)
+            except (TypeError, ValueError):
+                raise ValueError(f"Row {line}: invalid rainfall in {column}.") from None
+            if amount == 9999:
+                continue
+            if not math.isfinite(amount) or amount < 0:
+                raise ValueError(f"Row {line}: rainfall in {column} must be finite and nonnegative.")
+            observed = date(selected_year, 1, 1) + timedelta(days=day_number - 1)
+            observations.append(
+                (UPLOAD_SOURCE, station_id, observed.isoformat(), amount, f"upload:{safe_filename}")
+            )
+    if not stations:
+        raise ValueError("The spreadsheet contains no stations.")
+
+    features = load_boundaries(Path("BASINS"))
+    initialize_default()
+    conn, dialect = get_connection()
+    placeholder = "%s" if dialect == "postgres" else "?"
+    try:
+        with conn:
+            cursor = conn.cursor()
+            cursor.executemany(
+                f"""INSERT INTO hydromet_stations VALUES ({','.join([placeholder] * 8)})
+                    ON CONFLICT (source, station_id) DO UPDATE SET
+                    name = excluded.name, icao_code = excluded.icao_code, wmo = excluded.wmo,
+                    latitude = excluded.latitude, longitude = excluded.longitude,
+                    coordinate_source = excluded.coordinate_source""",
+                stations,
+            )
+            mappings = []
+            for station in stations:
+                cursor.execute(
+                    f"DELETE FROM hydromet_station_basins WHERE station_source = {placeholder} "
+                    f"AND station_id = {placeholder}",
+                    (station[0], station[1]),
+                )
+                mappings.extend(
+                    (station[0], station[1], *match)
+                    for match in station_matches(station, features)
+                )
+            if mappings:
+                cursor.executemany(
+                    f"INSERT INTO hydromet_station_basins VALUES "
+                    f"({','.join([placeholder] * 6)})",
+                    mappings,
+                )
+            imported, existing = insert_rainfall(cursor, dialect, observations)
+        return {
+            "stations": len(stations),
+            "mapped": len({(row[0], row[1]) for row in mappings}),
+            "rainfall_imported": imported,
+            "rainfall_existing": existing,
+        }
     finally:
         conn.close()
 
