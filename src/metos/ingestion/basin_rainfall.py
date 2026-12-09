@@ -1,17 +1,25 @@
 """Basin rainfall from hourly gauges, separate from daily imported totals."""
 
 import json
+import logging
 import math
+import os
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 from pyproj import CRS, Transformer
-from shapely.geometry import MultiPoint, Point, mapping
+from shapely import contains_xy
+from shapely.geometry import MultiPoint, Point, mapping, shape
 from shapely.ops import transform, unary_union, voronoi_diagram
 
 from metos.ingestion.hydromet import load_boundaries
 from metos.ingestion.hydromet_observations import valid_date
 from metos.ingestion.storage import get_connection
+
+LOG = logging.getLogger(__name__)
+IMERG_PRODUCT = "GPM_3IMERGHHE"
 
 
 def _catalogue(cursor, dialect, *, force=False):
@@ -42,6 +50,14 @@ def _catalogue(cursor, dialect, *, force=False):
     )""")
     cursor.execute("""CREATE INDEX IF NOT EXISTS idx_basin_hourly_time
                       ON basin_hourly_rainfall(end_time_utc)""")
+    cursor.execute("""CREATE TABLE IF NOT EXISTS basin_imerg_3hourly (
+        basin_id TEXT NOT NULL REFERENCES basin_monitor_basins(basin_id),
+        end_time_utc TEXT NOT NULL, rainfall_mm DOUBLE PRECISION,
+        product TEXT NOT NULL, updated_at TEXT NOT NULL,
+        PRIMARY KEY (basin_id, end_time_utc)
+    )""")
+    cursor.execute("""CREATE INDEX IF NOT EXISTS idx_basin_imerg_time
+                      ON basin_imerg_3hourly(end_time_utc)""")
     cursor.execute(f"INSERT INTO basin_monitor_imports VALUES ({ph}) ON CONFLICT DO NOTHING",
                    ("basin-monitor-v1",))
     if cursor.rowcount == 0 and not force:
@@ -169,6 +185,17 @@ def snapshot(day):
                 raise ValueError(f"Invalid hourly rainfall record for {source}/{station} at {timestamp}.")
             for gauge in lookup.get((source, station), []):
                 gauge["hours"][timestamp] = amount
+        cur.execute(f"""SELECT basin_id, end_time_utc, rainfall_mm, product
+                        FROM basin_imerg_3hourly
+                        WHERE end_time_utc > {ph} AND end_time_utc <= {ph}
+                        ORDER BY end_time_utc""",
+                    (start.isoformat(), end.isoformat()))
+        satellite = {basin_id: [] for basin_id in basins}
+        for basin_id, timestamp, amount, product in cur.fetchall():
+            if basin_id in satellite:
+                satellite[basin_id].append(
+                    {"time": timestamp, "rainfall": amount, "product": product}
+                )
         for basin in basins.values():
             hourly = []
             for hour in range(1, 25):
@@ -183,10 +210,159 @@ def snapshot(day):
                          complete=sum(len(g["hours"]) == 24 for g in reporting),
                          peak=max((sum(g["hours"].values()) for g in reporting), default=None),
                          total=sum(v for v in hourly if v is not None)
-                         if any(v is not None for v in hourly) else None)
+                         if any(v is not None for v in hourly) else None,
+                         imerg=satellite[basin["id"]])
         return basins
     finally:
         conn.close()
+
+
+class ImergSyncError(ValueError):
+    """A user-actionable Earthdata authentication or IMERG synchronization error."""
+
+
+def _weighted_grid_mean(data, latitude, longitude, basin):
+    lon_grid, lat_grid = np.meshgrid(longitude, latitude)
+    inside = contains_xy(basin, lon_grid, lat_grid)
+    values = np.asarray(data, dtype=float)
+    valid = inside & np.isfinite(values) & (values >= 0)
+    if not valid.any():
+        return None
+    weights = np.broadcast_to(np.cos(np.deg2rad(lat_grid)), values.shape)
+    return float(np.sum(values[valid] * weights[valid]) / np.sum(weights[valid]))
+
+
+def _read_imerg_half_hours(granules, basin, bounds):
+    import earthaccess
+    import xarray as xr
+
+    files = earthaccess.open(granules, show_progress=False)
+    if len(files) != len(granules):
+        raise ImergSyncError("Earthdata returned an incomplete set of IMERG files.")
+    observations = []
+    for file in files:
+        try:
+            with file.open() as stream:
+                with xr.open_dataset(stream, engine="h5netcdf", group="Grid") as dataset:
+                    latitude = np.asarray(dataset["lat"].values)
+                    longitude = np.asarray(dataset["lon"].values)
+                    lat_indices = np.flatnonzero(
+                        (latitude >= bounds[1] - 0.1) & (latitude <= bounds[3] + 0.1)
+                    )
+                    lon_indices = np.flatnonzero(
+                        (longitude >= bounds[0] - 0.1) & (longitude <= bounds[2] + 0.1)
+                    )
+                    if not len(lat_indices) or not len(lon_indices):
+                        raise ImergSyncError("IMERG grid does not cover the selected basin.")
+                    stamp = pd.Timestamp(dataset["time"].values.reshape(-1)[0])
+                    if stamp.tzinfo is None:
+                        stamp = stamp.tz_localize("UTC")
+                    else:
+                        stamp = stamp.tz_convert("UTC")
+                    data = dataset["precipitation"].isel(
+                        lat=lat_indices, lon=lon_indices,
+                    ).isel(time=0).transpose("lat", "lon").load().values
+                    mean_rate = _weighted_grid_mean(
+                        data, latitude[lat_indices], longitude[lon_indices], basin,
+                    )
+                    observations.append((stamp.to_pydatetime(), mean_rate))
+        except ImergSyncError:
+            raise
+        except (OSError, KeyError, ValueError, IndexError) as exc:
+            raise ImergSyncError("Could not read the IMERG precipitation grid.") from exc
+    observations.sort(key=lambda item: item[0])
+    return observations
+
+
+def sync_imerg(basin_id, day):
+    """Fetch one basin-day from NASA GES DISC and cache eight 3-hour estimates."""
+    observed = valid_date(day)
+    if not (os.getenv("EARTHDATA_TOKEN") or
+            (os.getenv("EARTHDATA_USERNAME") and os.getenv("EARTHDATA_PASSWORD"))):
+        raise ImergSyncError(
+            "Configure EARTHDATA_TOKEN or EARTHDATA_USERNAME and EARTHDATA_PASSWORD "
+            "in the server environment."
+        )
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        cursor = conn.cursor()
+        cursor.execute(f"SELECT geojson FROM basin_monitor_basins WHERE basin_id = {ph}",
+                       (basin_id,))
+        row = cursor.fetchone()
+        if row is None:
+            raise ValueError("Choose a basin from the catalogue.")
+        geometry = shape(json.loads(row[0]))
+        bounds = geometry.bounds
+    finally:
+        conn.close()
+
+    try:
+        import earthaccess
+
+        auth = earthaccess.login(strategy="environment")
+        if not auth.authenticated:
+            raise ImergSyncError("Earthdata Login did not authenticate the configured account.")
+        start = datetime.combine(observed, time(), tzinfo=timezone.utc)
+        finish = start + timedelta(days=1)
+        granules = earthaccess.search_data(
+            short_name=IMERG_PRODUCT,
+            temporal=(start.isoformat(), finish.isoformat()),
+            bounding_box=bounds,
+        )
+        if not granules:
+            raise ImergSyncError(
+                f"No {IMERG_PRODUCT} granules are available for {day} yet."
+            )
+        half_hours = _read_imerg_half_hours(granules, geometry, bounds)
+    except ImergSyncError:
+        raise
+    except Exception as exc:
+        LOG.exception("NASA Earthdata IMERG synchronization failed for %s on %s", basin_id, day)
+        raise ImergSyncError(
+            "NASA Earthdata IMERG sync failed. Check Earthdata access and server logs."
+        ) from exc
+
+    day_samples = [(stamp, rate) for stamp, rate in half_hours if stamp.date() == observed]
+    day_samples.sort(key=lambda item: item[0])
+    if (len(day_samples) != 48 or
+            len({stamp for stamp, _ in day_samples}) != 48 or
+            any(stamp.minute not in (0, 30) or stamp.second or stamp.microsecond
+                for stamp, _ in day_samples) or
+            any(later[0] - earlier[0] != timedelta(minutes=30)
+                for earlier, later in zip(day_samples, day_samples[1:]))):
+        raise ImergSyncError(
+            f"IMERG returned an incomplete or irregular set of half-hour files for {day}; "
+            "the existing satellite cache was not changed."
+        )
+    by_period = {}
+    for stamp, rate in day_samples:
+        slot = stamp.hour // 3
+        values = by_period.setdefault(slot, [])
+        values.append(rate)
+
+    periods = []
+    for slot in range(8):
+        rates = by_period.get(slot, [])
+        amount = (sum(rates) * 0.5 if len(rates) == 6 and
+                  all(value is not None for value in rates) else None)
+        timestamp = (start + timedelta(hours=(slot + 1) * 3)).isoformat()
+        periods.append((basin_id, timestamp, amount, IMERG_PRODUCT,
+                        datetime.now(timezone.utc).isoformat()))
+
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(f"""DELETE FROM basin_imerg_3hourly
+                WHERE basin_id = {ph} AND end_time_utc > {ph} AND end_time_utc <= {ph}""",
+                           (basin_id, start.isoformat(), finish.isoformat()))
+            cursor.executemany(f"""INSERT INTO basin_imerg_3hourly
+                VALUES ({','.join([ph] * 5)})""", periods)
+    finally:
+        conn.close()
+    return sum(amount is not None for _, _, amount, _, _ in periods)
 
 
 if __name__ == "__main__":

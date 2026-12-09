@@ -14,7 +14,8 @@ from plotly.subplots import make_subplots
 from metos.auth.rbac import authenticate_user, register_user
 from metos.dashboard.observations import prepare_observations
 from metos.ingestion.basin_rainfall import (
-    initialize_basin_monitor, save_hourly, snapshot as basin_snapshot,
+    ImergSyncError, initialize_basin_monitor, save_hourly, snapshot as basin_snapshot,
+    sync_imerg,
 )
 from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.hydromet import initialize_default
@@ -1244,15 +1245,16 @@ def basin_monitor_layout():
                     html.Div([
                         html.Button("Save hourly rainfall", id="basin-save", n_clicks=0),
                         html.Button("Sync DB", id="basin-sync", n_clicks=0),
+                        html.Button("Sync IMERG · Earthdata", id="basin-imerg-sync", n_clicks=0),
                     ], style={"display": "flex", "gap": "10px", "marginTop": "12px"}),
                     html.Div(id="basin-status", role="status"),
                     html.P("TAHMO synchronization is not configured."),
                 ]),
                 dcc.Graph(id="basin-hyetograph"),
                 html.Details(children=[
-                    html.Summary("IMERG satellite estimates (3-hourly)"),
-                    html.P("Not connected. The public AWS IMERG dataset contains half-hourly "
-                           "rates; aggregation and basin coverage must be verified before use."),
+                    html.Summary("NASA GPM IMERG Early · 3-hourly"),
+                    html.P("Source: NASA GES DISC GPM_3IMERGHHE (V07). Sign in with an "
+                           "Earthdata Login configured on the server to sync."),
                 ]),
             ], style={**CARD_STYLE, "flex": "9 1 440px", "minWidth": 0}),
         ], style={"display": "flex", "gap": "16px", "flexWrap": "wrap", "marginTop": "16px"}),
@@ -1308,6 +1310,15 @@ def basin_figures(basins, selected, day):
             cumulative.append(total)
     chart.add_trace(go.Bar(x=hours, y=values, name="Hourly areal rainfall (mm)"),
                     secondary_y=False)
+    if basin["imerg"]:
+        chart.add_trace(go.Scatter(
+            x=[record["time"] for record in basin["imerg"]],
+            y=[record["rainfall"] for record in basin["imerg"]],
+            name="IMERG 3-hour accumulation (mm)", mode="lines+markers",
+            line={"color": "#7c3aed", "width": 2, "shape": "hv"},
+            marker={"size": 8},
+            connectgaps=False,
+        ), secondary_y=False)
     chart.add_trace(go.Scatter(x=hours, y=cumulative, name="Cumulative available rainfall (mm)",
                                mode="lines+markers", connectgaps=False), secondary_y=True)
     for threshold, color in zip(basin["thresholds"], ("#eab308", "#f97316", "#dc2626")):
@@ -1404,12 +1415,23 @@ def basin_writer():
 @app.callback(
     Output("basin-status", "children"), Output("basin-refresh", "data"),
     Input("basin-save", "n_clicks"), Input("basin-sync", "n_clicks"),
+    Input("basin-imerg-sync", "n_clicks"),
     State("basin-selector", "value"), State("basin-gauge", "value"),
     State("basin-entry-date", "date"), State("basin-entry-time", "value"),
+    State("date-picker", "date"),
     State("basin-entry-value", "value"), State("basin-refresh", "data"),
     prevent_initial_call=True,
 )
-def save_basin_entry(_save, _sync, basin, station, day, clock, value, revision):
+def save_basin_entry(_save, _sync, _imerg_sync, basin, station, entry_day, clock,
+                     selected_day, value, revision):
+    if ctx.triggered_id == "basin-imerg-sync":
+        if not basin_writer():
+            return "Sign in as an active hydrologist or technologist to sync IMERG.", dash.no_update
+        try:
+            count = sync_imerg(basin, selected_day)
+        except ImergSyncError as exc:
+            return str(exc), dash.no_update
+        return f"IMERG refreshed: {count}/8 three-hour periods available.", (revision or 0) + 1
     if ctx.triggered_id == "basin-sync":
         return "Database refreshed. TAHMO is not configured.", (revision or 0) + 1
     username = basin_writer()
@@ -1417,7 +1439,7 @@ def save_basin_entry(_save, _sync, basin, station, day, clock, value, revision):
         return "Sign in as a hydrologist or technologist; configure METOS_SESSION_SECRET.", dash.no_update
     try:
         source, station_id = parse_hydromet_station(station)
-        saved = save_hourly(basin, source, station_id, day, clock, value, username)
+        saved = save_hourly(basin, source, station_id, entry_day, clock, value, username)
     except ValueError as exc:
         return str(exc), dash.no_update
     if not saved:

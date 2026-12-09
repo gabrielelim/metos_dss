@@ -48,8 +48,30 @@ the **Sync DB** button, and the dashboard's 60-second refresh. The hourly
 table is `basin_hourly_rainfall`; external writers must use canonical UTC
 hour-ending timestamps such as `2026-01-01T01:00:00+00:00`, nonnegative finite
 millimetres, and a catalogue gauge identity. The basin tables use portable SQL
-and GeoJSON, not PostGIS or a TimescaleDB hypertable. TAHMO sync and the
-3-hourly IMERG satellite section are not connected yet.
+and GeoJSON, not PostGIS or a TimescaleDB hypertable. TAHMO sync is not
+configured.
+
+The **IMERG satellite estimates** section uses NASA Earthdata Login and GES
+DISC's `GPM_3IMERGHHE` V07 Early Run. Configure `EARTHDATA_TOKEN` (recommended)
+or both `EARTHDATA_USERNAME` and `EARTHDATA_PASSWORD` in the **server**
+environment/secrets; never put Earthdata credentials in the dashboard or Git.
+The user must first register for Earthdata Login and authorize NASA GES DISC
+applications. Use `earthaccess`'s environment authentication; credentials
+are not persisted to `.netrc`.
+
+Click **Sync IMERG · Earthdata** for the selected basin and top-bar UTC day.
+The sync searches NASA's Common Metadata Repository, streams only the requested
+basin bounding-box grid from GES DISC, and stores the result in
+`basin_imerg_3hourly`. The Early Run is near-real-time, typically published
+about four hours after observation. NASA's half-hour `precipitation` rate
+(mm/hour) is converted to depth and accumulated into eight 3-hour estimates.
+Each basin mean uses valid IMERG grid-cell centers within its polygon, weighted
+by the cosine of latitude. A 3-hour estimate is left missing unless all six
+half-hour samples are available; an incomplete sync never replaces the existing
+cache. The chart keeps satellite estimates separate from gauge measurements.
+This is a preliminary gridded estimate, not a flood warning or a substitute for
+reviewing source quality and coverage. See the [NASA GPM IMERG Early V07
+catalog entry](https://www.earthdata.nasa.gov/data/catalog/ges-disc-gpm-3imerghhe-07).
 
 After changing station coordinates or basin boundaries, refresh both catalogues:
 

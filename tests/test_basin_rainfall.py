@@ -2,13 +2,25 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import fsspec
 from flask import session
+import numpy as np
+import xarray as xr
 
 from metos.dashboard.app import basin_figures, basin_writer, server
-from metos.ingestion.basin_rainfall import initialize_basin_monitor, save_hourly, snapshot
+from metos.ingestion.basin_rainfall import (
+    ImergSyncError,
+    _read_imerg_half_hours,
+    _weighted_grid_mean,
+    initialize_basin_monitor,
+    save_hourly,
+    snapshot,
+    sync_imerg,
+)
 from metos.ingestion.hydromet import initialize
 
 
@@ -35,6 +47,9 @@ class BasinRainfallTests(unittest.TestCase):
                   (station_source TEXT, station_id TEXT, end_time_utc TEXT,
                    rainfall_mm REAL, source TEXT,
                    PRIMARY KEY(station_source, station_id, end_time_utc));
+                CREATE TABLE basin_imerg_3hourly
+                  (basin_id TEXT, end_time_utc TEXT, rainfall_mm REAL,
+                   product TEXT, updated_at TEXT, PRIMARY KEY(basin_id, end_time_utc));
             """)
             conn.execute("INSERT INTO basin_monitor_basins VALUES (?, ?, 1, 15, 30, 50)",
                          ("Tana", json.dumps(geometry)))
@@ -87,6 +102,76 @@ class BasinRainfallTests(unittest.TestCase):
                          ("csv", "b", "2026-01-01T01:30:00+00:00", 2, "external"))
         with self.assertRaisesRegex(ValueError, "Invalid hourly rainfall"):
             snapshot("2026-01-01")
+
+    def test_weighted_imerg_grid_ignores_outside_cells(self):
+        from shapely.geometry import box
+
+        basin = box(0, 0, 1, 1)
+        mean = _weighted_grid_mean(
+            np.array([[2.0, 100.0], [4.0, 100.0]]),
+            np.array([0.25, 0.75]), np.array([0.25, 1.25]), basin,
+        )
+        self.assertAlmostEqual(mean, 3.0, places=2)
+        self.assertIsNone(_weighted_grid_mean(
+            np.full((1, 1), np.nan), np.array([0.5]), np.array([0.5]), basin,
+        ))
+
+    def test_reads_subset_from_earthaccess_stream(self):
+        from shapely.geometry import box
+
+        path = Path(self.directory.name) / "imerg.nc4"
+        xr.Dataset(
+            {"precipitation": (("time", "lon", "lat"),
+                               np.array([[[2.0, 4.0], [100.0, 100.0]]]))},
+            coords={"time": [np.datetime64("2026-01-01T00:00")],
+                    "lat": [0.25, 0.75], "lon": [0.25, 1.25]},
+        ).to_netcdf(path, group="Grid", engine="h5netcdf")
+        with patch("earthaccess.open", return_value=[fsspec.open(path, mode="rb")]):
+            readings = _read_imerg_half_hours([object()], box(0, 0, 1, 1), (0, 0, 1, 1))
+        self.assertEqual(len(readings), 1)
+        self.assertEqual(readings[0][0].isoformat(), "2026-01-01T00:00:00+00:00")
+        self.assertAlmostEqual(readings[0][1], 3.0, places=2)
+
+    def test_sync_aggregates_six_half_hours_and_keeps_cache_on_incomplete_data(self):
+        import earthaccess
+
+        start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        observations = [
+            (start + timedelta(minutes=30 * index), None if index == 12 else 2.0)
+            for index in range(48)
+        ]
+        with patch.dict("os.environ", {"EARTHDATA_TOKEN": "test-token"}):
+            with patch.object(earthaccess, "login") as login, \
+                    patch.object(earthaccess, "search_data", return_value=[object()]) as search, \
+                    patch("metos.ingestion.basin_rainfall._read_imerg_half_hours",
+                          return_value=observations):
+                login.return_value.authenticated = True
+                available = sync_imerg("Tana", "2026-01-01")
+        self.assertEqual(available, 7)
+        login.assert_called_once_with(strategy="environment")
+        search.assert_called_once()
+        satellite = snapshot("2026-01-01")["Tana"]["imerg"]
+        self.assertEqual(len(satellite), 8)
+        self.assertEqual(satellite[0]["rainfall"], 6)
+        self.assertIsNone(satellite[2]["rainfall"])
+        self.assertEqual(len(basin_figures(
+            {"Tana": snapshot("2026-01-01")["Tana"]}, "Tana", "2026-01-01"
+        )[1].data), 3)
+
+        with patch.dict("os.environ", {"EARTHDATA_TOKEN": "test-token"}):
+            with patch.object(earthaccess, "login") as login, \
+                    patch.object(earthaccess, "search_data", return_value=[object()]), \
+                    patch("metos.ingestion.basin_rainfall._read_imerg_half_hours",
+                          return_value=observations[:-1]):
+                login.return_value.authenticated = True
+                with self.assertRaisesRegex(ImergSyncError, "incomplete or irregular"):
+                    sync_imerg("Tana", "2026-01-01")
+        self.assertEqual(len(snapshot("2026-01-01")["Tana"]["imerg"]), 8)
+
+    def test_sync_requires_server_side_earthdata_credentials(self):
+        with patch.dict("os.environ", {}, clear=True):
+            with self.assertRaisesRegex(ImergSyncError, "EARTHDATA_TOKEN"):
+                sync_imerg("Tana", "2026-01-01")
 
     def test_signed_active_writer_roles(self):
         with sqlite3.connect(self.path) as conn:
