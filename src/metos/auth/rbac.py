@@ -27,7 +27,7 @@ ROLE_PERMISSIONS = {
     "hydrologist": {
         "label": "Hydrologists Team",
         "badge_color": "#7c3aed",
-        "can_fill_form": False,
+        "can_fill_form": True,
         "can_admin_system": False,
     },
     "it_admin": {
