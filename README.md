@@ -24,6 +24,79 @@ database is `data/metos_form737.db`. The database user needs permission to
 create tables and read, insert, update and delete hydromet records. On a
 shared deployment, use persistent PostgreSQL storage and backups.
 
+The **Basin rainfall** tab shows the Tana, Mara and Yala whole-basin polygons
+and CSV catalogue gauges. It generates Thiessen weights in a local equal-area
+projection, separately for each basin; gauges outside the supplied polygons
+and the duplicate, unverified dashboard catalogue are excluded. Review
+coordinates and boundaries before using the results operationally.
+The existing left navigation provides access to the other MetOS services.
+The basin overview includes rainfall, outlet stage and discharge, rainfall-based
+flood status, official warning and gauge coverage cards. Outlet stage and
+discharge remain unavailable until verified outlet mappings and discharge
+sources are configured; existing water-level entries are not assumed to be
+outlet observations. For Tana, signed-in hydrologists and technologists may
+enter a measured discharge, gauge identifier and UTC time for the top-bar date.
+The card shows the latest reported Tana reading for that day, with its gauge
+and time; it does not assert that the gauge is a verified outlet. Entries are
+stored in `basin_discharge` and duplicate gauge/time entries are rejected.
+The warning card remains unavailable until an official
+warning feed is connected. The flood status is a preliminary rainfall-only
+threshold indicator, not a combined stage assessment or an issued warning.
+
+Enter an hourly accumulation with its **ending** date and hour in UTC; an
+entry at 00:00 belongs to the preceding UTC day. Active hydrologists and
+technologists can enter hourly observations using a signed server session.
+Duplicates are rejected. The top-bar date selects the UTC calendar day shown.
+Each hourly mean uses the available gauges' Thiessen weights, renormalized
+over reporting gauges. The daily total is the sum of available hourly means,
+and the peak is the largest available gauge total. Missing hours are not zero;
+totals and threshold indicators can be incomplete. Coverage counts gauges
+with at least one reading and separately shows how many have all 24 hours.
+The 15/30/50 mm thresholds are preliminary indicators, not issued flood
+warnings. Daily CSV values and weather-code estimates are never mixed with
+these hourly readings.
+
+Calculations are performed on database reads, including after a manual save,
+the **Sync DB** button, and the dashboard's 60-second refresh. The hourly
+table is `basin_hourly_rainfall`; external writers must use canonical UTC
+hour-ending timestamps such as `2026-01-01T01:00:00+00:00`, nonnegative finite
+millimetres, and a catalogue gauge identity. The basin tables use portable SQL
+and GeoJSON, not PostGIS or a TimescaleDB hypertable. TAHMO sync is not
+configured.
+
+The **IMERG satellite estimates** section uses NASA Earthdata Login and GES
+DISC's `GPM_3IMERGHHE` V07 Early Run. Configure `EARTHDATA_TOKEN` (recommended)
+or both `EARTHDATA_USERNAME` and `EARTHDATA_PASSWORD` in the **server**
+environment/secrets; never put Earthdata credentials in the dashboard or Git.
+The user must first register for Earthdata Login and authorize NASA GES DISC
+applications. Use `earthaccess`'s environment authentication; credentials
+are not persisted to `.netrc`.
+
+Click **Sync IMERG · Earthdata** for the selected basin and top-bar UTC day.
+The sync searches NASA's Common Metadata Repository, streams only the requested
+basin bounding-box grid from GES DISC, and stores the result in
+`basin_imerg_3hourly`. The Early Run is near-real-time, typically published
+about four hours after observation. NASA's half-hour `precipitation` rate
+(mm/hour) is converted to depth and accumulated into eight 3-hour estimates.
+Each basin mean uses valid IMERG grid-cell centers within its polygon, weighted
+by the cosine of latitude. A 3-hour estimate is left missing unless all six
+half-hour samples are available; a partial sync retains previously cached
+complete periods. The IMERG KPI sums available periods and clearly labels
+partial days. The chart keeps satellite estimates separate from gauge measurements.
+This is a preliminary gridded estimate, not a flood warning or a substitute for
+reviewing source quality and coverage. See the [NASA GPM IMERG Early V07
+catalog entry](https://www.earthdata.nasa.gov/data/catalog/ges-disc-gpm-3imerghhe-07).
+
+After changing station coordinates or basin boundaries, refresh both catalogues:
+
+```sh
+python -m metos.ingestion.hydromet
+python -m metos.ingestion.basin_rainfall
+```
+
+The second command regenerates geometries and weights transactionally without
+deleting hourly observations or changing configured basin thresholds.
+
 The **Rainfall & water level** tab lets users select a catalogue station and
 the UTC date in the top bar, view daily rainfall and water-level readings,
 and enter observations. Water levels are in metres relative to the required
