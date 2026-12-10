@@ -3,13 +3,15 @@ import tempfile
 import unittest
 from datetime import UTC, date, datetime
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import dash
 import pandas as pd
 
 from import_kenya_metar_synop import import_metar
 from metos.dashboard.app import (
+    dispatch_wis2_import,
+    request_wis2_import,
     update_wis2_detection_alert,
     update_wis2_save_status,
     update_wis2_watchdog,
@@ -30,6 +32,52 @@ class DashboardSourceTests(unittest.TestCase):
 
     def connect(self):
         return sqlite3.connect(self.path), "sqlite"
+
+    def test_wis2_import_dispatch_uses_server_configured_github_token(self):
+        response = MagicMock()
+        response.__enter__.return_value.status = 204
+        with patch.dict("os.environ", {
+            "WIS2_GITHUB_TOKEN": "server-token",
+            "WIS2_GITHUB_REPOSITORY": "example/metos",
+        }), patch("metos.dashboard.app.urllib.request.urlopen", return_value=response) as urlopen:
+            dispatch_wis2_import()
+        request = urlopen.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            "https://api.github.com/repos/example/metos/actions/workflows/"
+            "import-wis2-synop.yml/dispatches",
+        )
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.get_header("Authorization"), "Bearer server-token")
+        self.assertEqual(request.data, b'{"ref": "main"}')
+        urlopen.assert_called_once_with(request, timeout=10)
+
+    def test_wis2_import_dispatch_requires_token_and_valid_repository(self):
+        with patch.dict("os.environ", {}, clear=True), self.assertRaisesRegex(
+            RuntimeError, "WIS2_GITHUB_TOKEN"
+        ):
+            dispatch_wis2_import()
+        with patch.dict("os.environ", {
+            "WIS2_GITHUB_TOKEN": "server-token",
+            "WIS2_GITHUB_REPOSITORY": "https://example/metos",
+        }), self.assertRaisesRegex(ValueError, "owner/repository"):
+            dispatch_wis2_import()
+
+    def test_wis2_import_button_requires_server_session_and_refreshes_on_success(self):
+        with patch("metos.dashboard.app.has_request_context", return_value=False), \
+             patch("metos.dashboard.app.dispatch_wis2_import") as dispatch:
+            message, revision = request_wis2_import(1, 4)
+        self.assertIn("Sign in", message)
+        self.assertIs(revision, dash.no_update)
+        dispatch.assert_not_called()
+
+        with patch("metos.dashboard.app.has_request_context", return_value=True), \
+             patch("metos.dashboard.app.server_session", {"role": "technologist"}), \
+             patch("metos.dashboard.app.dispatch_wis2_import") as dispatch:
+            message, revision = request_wis2_import(1, 4)
+        self.assertIn("requested", message)
+        self.assertEqual(revision, 5)
+        dispatch.assert_called_once_with()
 
     def test_import_converts_iem_pressure_and_visibility(self):
         csv = (

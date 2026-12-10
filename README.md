@@ -216,8 +216,17 @@ installed are not reflected; the status does not indicate whether the listener
 is currently running or healthy.
 
 The GitHub Actions workflow listens for five minutes every 15 minutes and can
-also be started manually. It runs on `main` once merged. GitHub-hosted standard
-runners are free for public repositories, subject to GitHub's usage policies.
+also be started manually or from the dashboard's **Run WIS2 import now** button.
+The button is available to signed-in technologists and hydrologists. Configure
+`WIS2_GITHUB_TOKEN` as a server environment secret with Actions write access to
+the repository; optionally set `WIS2_GITHUB_REPOSITORY` if the dashboard is
+deployed for a different repository. Never expose this token to the browser or
+commit it to Git. The button dispatches the workflow on `main`; the listener
+runs for up to five minutes and saves observations to the database as they
+arrive. The dashboard refreshes database-backed observations every 60 seconds,
+so no manual refresh is needed. GitHub-hosted
+standard runners are free for public repositories, subject to GitHub's usage
+policies.
 Runs may be delayed or disabled after repository inactivity. Observations
 published while the subscriber is offline may be missed; delivery depends on
 the broker's QoS and session retention.

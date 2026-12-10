@@ -587,6 +587,17 @@ def build_layout(app):
                                     "fontSize": "13px",
                                 },
                             ),
+                            html.Button(
+                                "Run WIS2 import now",
+                                id="wis2-import-button",
+                                n_clicks=0,
+                                style={"marginBottom": "8px"},
+                            ),
+                            html.Div(
+                                id="wis2-import-status",
+                                role="status",
+                                style={"marginBottom": "12px", "fontSize": "13px"},
+                            ),
                             html.Div(id="tech-form-container"),
                             html.Div(id="hydromet-workspace"),
                             html.Div(id="main-section-view"),
