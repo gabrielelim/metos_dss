@@ -5,7 +5,11 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+import pandas as pd
+
 from import_kenya_metar_synop import import_metar
+from metos.dashboard.app import update_wis2_save_status
+from metos.dashboard.observations import prepare_observations
 from metos.ingestion.storage import fetch_metar_observations, fetch_synop_observations, parse_raw_metar
 
 
@@ -63,6 +67,29 @@ class DashboardSourceTests(unittest.TestCase):
     def test_pasted_metar_inches_of_mercury_convert_to_hpa(self):
         record = parse_raw_metar("HKNA 051230Z 09008KT 24/14 A2992", "2026-12-05")
         self.assertAlmostEqual(record["pressure_hpa"], 1013.207, places=2)
+
+    def test_wis2_reports_are_identified_in_synop_views(self):
+        reports = pd.DataFrame([
+            {"icao_code": "HKNA", "wmo_station_id": "63740",
+             "observation_time_utc": "2026-12-05T12:00:00+00:00", "source": source}
+            for source in ("WIS2 BUFR", "WIS2 FM-12", "Technologist SYNOP", "Wyoming")
+        ])
+        result = prepare_observations("SYNOP", reports, pd.DataFrame(), [])
+        self.assertCountEqual(result["display_source"].tolist(), [
+            "WIS2 SYNOP", "WIS2 SYNOP", "Technologist SYNOP", "Imported SYNOP",
+        ])
+
+    def test_wis2_status_distinguishes_saved_pending_and_database_error(self):
+        with patch("metos.dashboard.app.fetch_wis2_save_status", return_value=None):
+            self.assertIn("no database save recorded", update_wis2_save_status(0).children)
+        with patch("metos.dashboard.app.fetch_wis2_save_status",
+                   return_value=("2026-12-05T12:00:00+00:00", 2)):
+            self.assertEqual(
+                update_wis2_save_status(1),
+                "WIS2: saved 2 observation(s) to the database at 2026-12-05T12:00:00+00:00.",
+            )
+        with patch("metos.dashboard.app.fetch_wis2_save_status", side_effect=sqlite3.OperationalError):
+            self.assertIn("unavailable", update_wis2_save_status(2).children)
 
 
 if __name__ == "__main__":

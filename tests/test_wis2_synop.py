@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import eccodes
 
 from metos.ingestion import wis2_synop
+from metos.ingestion import storage
 
 
 def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
@@ -206,6 +207,45 @@ class Wis2SynopTests(unittest.TestCase):
                 ).fetchall()
             self.assertEqual(rows, [("63740", 25, "WIS2 BUFR"),
                                     ("63741", records[1][3], "WIS2 BUFR")])
+
+    def test_save_status_tracks_only_successful_database_writes(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
+            with patch.object(wis2_synop, "get_connection", side_effect=connect), \
+                 patch.object(storage, "get_connection", side_effect=connect):
+                self.assertIsNone(storage.fetch_wis2_save_status())
+                self.assertEqual(wis2_synop.save_records(records), 2)
+                saved_at, count = storage.fetch_wis2_save_status()
+                self.assertTrue(saved_at.endswith("+00:00"))
+                self.assertEqual(count, 2)
+                with sqlite3.connect(path) as conn:
+                    conn.execute(
+                        "UPDATE kmd_synop_obs SET source = 'Technologist SYNOP' WHERE wmo_station_id = ?",
+                        (records[0][0],),
+                    )
+                self.assertEqual(wis2_synop.save_records([records[0]]), 0)
+                self.assertEqual(storage.fetch_wis2_save_status(), (saved_at, count))
+                self.assertEqual(wis2_synop.save_records([records[1]]), 1)
+                self.assertEqual(storage.fetch_wis2_save_status()[1], 1)
+
+    def test_status_failure_rolls_back_observation(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            with sqlite3.connect(path) as conn:
+                conn.execute(storage.WIS2_SAVE_STATUS_TABLE_SQL)
+                conn.execute("""
+                    CREATE TRIGGER reject_status BEFORE INSERT ON wis2_save_status
+                    BEGIN SELECT RAISE(ABORT, 'status failed'); END
+                """)
+            with patch.object(wis2_synop, "get_connection",
+                              side_effect=lambda: (sqlite3.connect(path), "sqlite")):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    wis2_synop.save_records(records)
+            with sqlite3.connect(path) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM kmd_synop_obs").fetchone()[0], 0)
 
     def test_only_trusted_https_canonical_bufr_links_are_followed(self):
         def payload(url, content_type="application/bufr"):

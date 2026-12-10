@@ -17,7 +17,7 @@ import eccodes
 import paho.mqtt.client as mqtt
 
 from metos.ingestion.stations import FORM_737_STATIONS
-from metos.ingestion.storage import SYNOP_TABLE_SQL, get_connection
+from metos.ingestion.storage import SYNOP_TABLE_SQL, WIS2_SAVE_STATUS_TABLE_SQL, get_connection
 from metos.ingestion.synop_decoder import SynopDecoder
 
 LOG = logging.getLogger(__name__)
@@ -153,7 +153,21 @@ def save_records(records):
                 """,
                 records,
             )
-            return cursor.rowcount
+            saved = cursor.rowcount
+            if saved:
+                cursor.execute(WIS2_SAVE_STATUS_TABLE_SQL)
+                cursor.execute(
+                    f"""
+                    INSERT INTO wis2_save_status (id, saved_at_utc, observation_count)
+                    VALUES (1, {placeholder}, {placeholder})
+                    ON CONFLICT (id) DO UPDATE SET
+                        saved_at_utc=EXCLUDED.saved_at_utc,
+                        observation_count=EXCLUDED.observation_count
+                    WHERE wis2_save_status.saved_at_utc <= EXCLUDED.saved_at_utc
+                    """,
+                    (datetime.now(timezone.utc).isoformat(), saved),
+                )
+            return saved
     finally:
         conn.close()
 

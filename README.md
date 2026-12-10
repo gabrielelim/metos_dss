@@ -186,6 +186,11 @@ standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
 stations are not imported. Available reports depend on what providers publish.
 This is a live feed, not a historical backfill. Imported reports are shown in
 the SYNOP observation views and Forecasters Desk.
+WIS2 reports are labeled **WIS2 SYNOP**. The dashboard displays the latest
+successful WIS2 database save time and number of observations saved in that
+batch, refreshing every minute. Saves made before this status feature was
+installed are not reflected; the status does not indicate whether the listener
+is currently running or healthy.
 
 The GitHub Actions workflow listens for five minutes every 15 minutes and can
 also be started manually. It runs on `main` once merged. GitHub-hosted standard
@@ -210,7 +215,8 @@ python -m metos.ingestion.wis2_synop
 
 Set `DB_DSN` to the same PostgreSQL database used by the app, or run from the
 same working directory as the app to use its SQLite database. The database user
-must be able to create and update `kmd_synop_obs`. The host needs outbound TLS
+must be able to create and update `kmd_synop_obs` and `wis2_save_status`; the
+dashboard database user needs read access to `wis2_save_status`. The host needs outbound TLS
 access to the broker on port 8883 and the cache over HTTPS. Public broker
 credentials are used; no private wis2box is required.
 
