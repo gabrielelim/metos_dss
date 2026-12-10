@@ -10,8 +10,11 @@ Select a UTC date, region, station, and observation source (METAR or SYNOP).
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
 and pressure at each report's actual UTC time. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
-station pressure and sea-level pressure are not labelled as QNH. The
-Forecasters Desk uses the same source selector for its station matrix. The
+station pressure and sea-level pressure are not labelled as QNH. The station
+meteogram shows observed daily extremes, paired temperature/dewpoint
+spread, peak wind and the latest available pressure with its type. Its 15 and
+20 kt wind lines are visual references, not station-specific operational limits.
+The Forecasters Desk uses the same source selector for its station matrix. The
 Hydromet weather-code monitor is illustrative, not measured precipitation;
 measured rainfall and water levels appear in a separate Hydromet tab. Climate
 Analysis remains illustrative. Observation views refresh every minute while
@@ -160,8 +163,12 @@ ORDER BY s.source, s.name, b.basin, b.subbasin_code;
 
 Technologists sign in and use the separate Technologist Entry page. Manual Form
 737 observations appear under SYNOP; newly pasted METAR reports appear under
-METAR. The **Decode SYNOP** tab accepts one land report beginning with `AAXX`;
-select its UTC date, decode and review the preview, then save. The WMO station
+METAR. The **Decode SYNOP** tab accepts one land report beginning with `AAXX`
+or a station report beginning with its five-digit WMO number. Select its UTC
+date; for a station-only report, also select its UTC hour and wind indicator
+(estimated or measured, in m/s or knots). The supplied date, hour and indicator
+are used to construct the missing header saved with the report. Decode and
+review the preview, then save. The WMO station
 must be in the dashboard list and the report day must match the selected date.
 The decoder supports a subset of FM-12 fields; missing or unsupported values are
 not inferred. Review values against the original report before operational use.
