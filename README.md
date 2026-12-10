@@ -164,10 +164,11 @@ ORDER BY s.source, s.name, b.basin, b.subbasin_code;
 Technologists sign in and use the separate Technologist Entry page. Manual Form
 737 observations appear under SYNOP; newly pasted METAR reports appear under
 METAR. The **Decode SYNOP** tab accepts one land report beginning with `AAXX`
-or a station report beginning with its five-digit WMO number. Select its UTC
-date; for a station-only report, also select its UTC hour and wind indicator
-(estimated or measured, in m/s or knots). The supplied date, hour and indicator
-are used to construct the missing header saved with the report. Decode and
+or a station report beginning with its five-digit WMO number. For complete
+METAR (`DDHHMMZ`) and SYNOP (`YYGGiw`) timestamps, the report supplies its UTC
+day and time while the selected UTC date supplies the month and year. For a
+station-only SYNOP report, select its UTC hour and wind indicator (estimated or
+measured, in m/s or knots); these complete its missing header. Decode and
 review the preview, then save. The WMO station
 must be in the dashboard list and the report day must match the selected date.
 The decoder supports a subset of FM-12 fields; missing or unsupported values are

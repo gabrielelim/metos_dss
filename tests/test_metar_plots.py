@@ -289,13 +289,22 @@ class ObservationDashboardTests(unittest.TestCase):
 
     @patch("metos.dashboard.app.save_metar_observations")
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="submit-metar-btn"))
+    def test_pasted_metar_infers_day_from_utc_report_time(self, save):
+        handle_data_entry(
+            0, 1, {"role": "technologist"}, 0, "2026-12-10", "HKNA", "1200",
+            None, None, None, None, None, None, "", "HKNA 051230Z 09008KT 24/14 Q1015",
+        )
+        self.assertEqual(save.call_args.args[0][0][1], "2026-12-05T12:30:00+00:00")
+
+    @patch("metos.dashboard.app.save_metar_observations")
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="submit-metar-btn"))
     def test_invalid_metar_batch_does_not_save_any_reports(self, save):
         _, message = handle_data_entry(
             0, 1, {"role": "technologist"}, 0, "2026-12-05", "HKNA", "1200",
             None, None, None, None, None, None, "",
-            "HKNA 051230Z 09008KT 24/14 Q1015\nHKNA 061230Z 09008KT 24/14 Q1015",
+            "HKNA 051230Z 09008KT 24/14 Q1015\nHKNA 321230Z 09008KT 24/14 Q1015",
         )
-        self.assertIn("must match", message)
+        self.assertIn("Invalid METAR date or time", message)
         save.assert_not_called()
 
 
