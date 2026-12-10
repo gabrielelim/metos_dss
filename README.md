@@ -7,11 +7,15 @@ New users can sign up as technologists, hydrologists, or forecasters. Dagoretti
 Corner (HKNC / WMO 63741) is the default station.
 
 Select a UTC date, region, station, and observation source (METAR or SYNOP).
+The Meteograms period selector defaults to the last 24 hours and offers 6 to
+168 hours. For today's UTC date the window ends at the current time; for any
+other date it ends at midnight after the selected date. The chart, summary
+cards and table use the same window, including reports from preceding dates.
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
 and pressure at each report's actual UTC time. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
 station pressure and sea-level pressure are not labelled as QNH. The station
-meteogram shows observed daily extremes, paired temperature/dewpoint
+meteogram shows observed period extremes, paired temperature/dewpoint
 spread, peak wind and the latest available pressure with its type. Its 15 and
 20 kt wind lines are visual references, not station-specific operational limits.
 The Forecasters Desk uses the same source selector for its station matrix. The

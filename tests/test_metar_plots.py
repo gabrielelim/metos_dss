@@ -1,6 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -54,6 +55,75 @@ class ObservationDashboardTests(unittest.TestCase):
                 "source": "Technologist METAR", "raw_metar": "report", "present_weather": "",
             },
         ])
+
+    @patch("metos.dashboard.app.datetime")
+    @patch("metos.dashboard.app.fetch_metar_observations")
+    def test_meteogram_rolling_window_filters_all_outputs(self, fetch_metars, clock):
+        clock.now.return_value = datetime(2026, 12, 10, 10, 30, tzinfo=UTC)
+        clock.fromisoformat.side_effect = datetime.fromisoformat
+        records = []
+        for timestamp, temperature in (
+            ("2026-12-09T10:29:00+00:00", 99),
+            ("2026-12-09T10:30:00+00:00", 20),
+            ("2026-12-10T09:00:00+00:00", 25),
+            ("2026-12-10T10:30:00+00:00", 98),
+        ):
+            record = self.reports.iloc[1].to_dict()
+            record.update(observation_time_utc=timestamp, temperature_c=temperature)
+            records.append(record)
+        fetch_metars.side_effect = lambda date, _icao: pd.DataFrame(
+            [record for record in records if record["observation_time_utc"].startswith(date)]
+        )
+
+        component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-10", 0)
+        self.assertEqual([call.args[0] for call in fetch_metars.call_args_list],
+                         ["2026-12-09", "2026-12-10"])
+        figure = component.children[1].children[1].figure
+        self.assertEqual(list(figure.data[0].y), [20, 25])
+        self.assertEqual(figure.layout.xaxis.range, (
+            datetime(2026, 12, 9, 10, 30, tzinfo=UTC),
+            datetime(2026, 12, 10, 10, 30, tzinfo=UTC),
+        ))
+        self.assertEqual(component.children[0].children[0].children[1].children,
+                         "25.0° / 20.0 °C")
+        self.assertEqual(len(component.children[-1].children[1].data), 2)
+
+        fetch_metars.reset_mock()
+        component = render_main_section(
+            "meteograms", "HKNW", "ALL", "2026-12-10", 0, "METAR", 0, 6,
+        )
+        fetch_metars.assert_called_once_with("2026-12-10", "HKNW")
+        self.assertEqual(list(component.children[1].children[1].figure.data[0].y), [25])
+
+    @patch("metos.dashboard.app.fetch_date_observations")
+    @patch("metos.dashboard.app.fetch_synop_observations")
+    def test_historical_meteogram_includes_imported_and_manual_previous_days(
+        self, fetch_synop, fetch_manual,
+    ):
+        fetch_synop.side_effect = lambda date, _icao, _wmo: pd.DataFrame([{
+            "icao_code": "HKNW", "wmo_station_id": "63742",
+            "observation_time_utc": f"{date}T12:15:00+00:00",
+            "temperature_c": 22.0, "dewpoint_c": 12.0, "wind_speed_kt": 4.0,
+            "pressure_hpa": 850.0, "sea_level_pressure_hpa": 1014.0,
+        }])
+        fetch_manual.side_effect = lambda date: pd.DataFrame([{
+            "icao_code": "HKNW", "obs_date": date, "obs_hour_utc": "1200",
+            "temp_dry_c": 24.0, "dewpoint_c": 14.0, "wind_speed_kt": 5.0,
+            "wind_dir_deg": 180, "pressure_hpa": 1015.0, "present_wx_code": "", "cloud_oktas": 2,
+        }])
+        component = render_main_section(
+            "meteograms", "HKNW", "ALL", "2026-12-04", 0, "SYNOP", 0, 48,
+        )
+        self.assertEqual([call.args[0] for call in fetch_synop.call_args_list],
+                         ["2026-12-03", "2026-12-04"])
+        self.assertEqual([call.args[0] for call in fetch_manual.call_args_list],
+                         ["2026-12-03", "2026-12-04"])
+        rows = component.children[-1].children[1].data
+        self.assertEqual([row["UTC"] for row in rows], [
+            "2026-12-03 12:00", "2026-12-03 12:15",
+            "2026-12-04 12:00", "2026-12-04 12:15",
+        ])
+        self.assertEqual({row["Source"] for row in rows}, {"Form 737", "Imported SYNOP"})
 
     @patch("metos.dashboard.app.fetch_synop_observations")
     @patch("metos.dashboard.app.fetch_date_observations", return_value=pd.DataFrame())
@@ -160,7 +230,7 @@ class ObservationDashboardTests(unittest.TestCase):
                     found.extend(find_logos(child))
             return found
 
-        logos = find_logos(dashboard_app.layout)
+        logos = find_logos(dashboard_app.layout())
         self.assertEqual(len(logos), 3)
         self.assertEqual(len({logo.src for logo in logos}), 1)
         response = dashboard_app.server.test_client().get(logos[0].src)
@@ -263,6 +333,7 @@ class ObservationDashboardTests(unittest.TestCase):
             ["technologist", "hydrologist", "forecaster"],
         )
         self.assertEqual(find_component(layout, "station-selector").value, DEFAULT_STATION_ICAO)
+        self.assertEqual(find_component(layout, "meteogram-hours").value, 24)
         station = next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO)
         self.assertEqual(station["name"], "Dagoretti Corner")
 

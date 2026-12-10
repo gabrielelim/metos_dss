@@ -2,7 +2,7 @@ import json
 import os
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import dash
 import pandas as pd
@@ -89,7 +89,7 @@ server = app.server
 server.secret_key = os.environ.get("METOS_SESSION_SECRET")
 server.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 
-app.layout = build_layout(app)
+app.layout = lambda: build_layout(app)
 
 
 # Power-law rating curve parameters Q = a * (H - h0)^b for automatic discharge estimation
@@ -1250,6 +1250,14 @@ def filter_station_dropdown(selected_region, selected_station):
 
 
 @app.callback(
+    Output("meteogram-window-control", "style"),
+    Input("active-nav-store", "data"),
+)
+def show_meteogram_window(active_nav):
+    return {"width": "140px"} if active_nav == "meteograms" else {"display": "none"}
+
+
+@app.callback(
     Output("main-section-view", "children"),
     Input("active-nav-store", "data"),
     Input("station-selector", "value"),
@@ -1258,9 +1266,11 @@ def filter_station_dropdown(selected_region, selected_station):
     Input("db-sync-trigger", "data"),
     Input("observation-source", "value"),
     Input("observation-refresh", "n_intervals"),
+    Input("meteogram-hours", "value"),
 )
 def render_main_section(
     active_nav, icao, selected_region, selected_date, _sync, source="METAR", _refresh=0,
+    meteogram_hours=24,
 ):
     if active_nav in ("technologist", "hydromet"):
         return None
@@ -1272,20 +1282,50 @@ def render_main_section(
     if active_nav == "climate":
         return render_climate(station)
     all_stations = active_nav == "forecasters"
+    window = None
+    dates = [selected_date]
+    if active_nav == "meteograms":
+        now = datetime.now(UTC)
+        day_start = datetime.fromisoformat(selected_date).replace(tzinfo=UTC)
+        end = now if day_start.date() == now.date() else day_start + timedelta(days=1)
+        start = end - timedelta(hours=meteogram_hours)
+        window = (start, end)
+        dates = []
+        day = start.date()
+        last_day = (end - timedelta(microseconds=1)).date()
+        while day <= last_day:
+            dates.append(day.isoformat())
+            day += timedelta(days=1)
     if source == "METAR":
-        imported = fetch_metar_observations(selected_date, None if all_stations else icao)
+        imported = pd.concat(
+            [fetch_metar_observations(date, None if all_stations else icao) for date in dates],
+            ignore_index=True,
+        )
         manual = pd.DataFrame()
     else:
         wmo = f"63{station['wmo'].zfill(3)}"
-        imported = fetch_synop_observations(
-            selected_date, None if all_stations else icao, None if all_stations else wmo,
+        imported = pd.concat(
+            [
+                fetch_synop_observations(
+                    date, None if all_stations else icao, None if all_stations else wmo,
+                )
+                for date in dates
+            ],
+            ignore_index=True,
         )
-        manual = fetch_date_observations(selected_date)
+        manual = pd.concat(
+            [fetch_date_observations(date) for date in dates], ignore_index=True,
+        )
         if not all_stations and not manual.empty:
             manual = manual[manual["icao_code"] == icao]
     reports = prepare_observations(source, imported, manual, FORM_737_STATIONS)
+    if window and not reports.empty:
+        times = reports["observation_time_utc"]
+        reports = reports[(times >= window[0]) & (times < window[1])]
     if active_nav in ("meteograms", "aviation"):
-        return render_observations(station, selected_date, source, reports, active_nav == "aviation")
+        return render_observations(
+            station, selected_date, source, reports, active_nav == "aviation", window,
+        )
     if active_nav == "forecasters":
         return render_forecasters(station, selected_region, selected_date, source, reports)
     return render_climate(station)

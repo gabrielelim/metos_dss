@@ -16,14 +16,18 @@ from metos.dashboard.presentation import (
 )
 
 
-def render_observations(station, selected_date, source, reports, aviation=False):
-    title = f"{source} observations · {station['name']} ({station['icao']}) · {selected_date} UTC"
+def render_observations(station, selected_date, source, reports, aviation=False, window=None):
+    period = (
+        f"{window[0]:%Y-%m-%d %H:%M}–{window[1]:%Y-%m-%d %H:%M} UTC"
+        if window else f"{selected_date} UTC"
+    )
+    title = f"{source} observations · {station['name']} ({station['icao']}) · {period}"
     if reports.empty:
         return html.Div(
             style=CARD_STYLE,
             children=[
                 html.H4(title),
-                html.P(f"No {source} observations for this station and date."),
+                html.P(f"No {source} observations for this station and selected period."),
             ],
         )
 
@@ -113,10 +117,10 @@ def render_observations(station, selected_date, source, reports, aviation=False)
         height=600,
         hovermode="x unified",
         margin={"l": 45, "r": 20, "t": 55, "b": 45},
-        uirevision=f"{source}-{station['icao']}-{selected_date}",
+        uirevision=f"{source}-{station['icao']}-{selected_date}-{window}",
     )
     day_start = datetime.fromisoformat(selected_date).replace(tzinfo=timezone.utc)
-    figure.update_xaxes(range=[day_start, day_start + timedelta(days=1)])
+    figure.update_xaxes(range=list(window) if window else [day_start, day_start + timedelta(days=1)])
     figure.update_xaxes(title_text="Observation time (UTC)", row=3, col=1)
 
     def number(value, suffix=""):
@@ -181,7 +185,7 @@ def render_observations(station, selected_date, source, reports, aviation=False)
                 },
                 children=[
                     build_kpi_card(
-                        "Daily max / min temperature",
+                        "Period max / min temperature" if window else "Daily max / min temperature",
                         f"{temps.max():.1f}° / {temps.min():.1f} °C" if not temps.empty else "—",
                         f"{station['name']} ({station['icao']})",
                         THEME["swiss_red"],

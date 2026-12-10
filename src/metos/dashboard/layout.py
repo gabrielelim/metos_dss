@@ -449,6 +449,29 @@ def build_layout(app):
                                         clearable=False,
                                     ),
                                     html.Div(
+                                        id="meteogram-window-control",
+                                        style={"width": "140px"},
+                                        children=[
+                                            html.Label(
+                                                "Meteogram period",
+                                                style={
+                                                    "fontSize": "11px",
+                                                    "color": THEME["text_muted"],
+                                                },
+                                            ),
+                                            dcc.Dropdown(
+                                                id="meteogram-hours",
+                                                options=[
+                                                    {"label": f"Last {hours} hours", "value": hours}
+                                                    for hours in (6, 12, 24, 48, 72, 168)
+                                                ],
+                                                value=24,
+                                                clearable=False,
+                                                searchable=False,
+                                            ),
+                                        ],
+                                    ),
+                                    html.Div(
                                         style={"width": "140px"},
                                         children=[
                                             html.Label(
