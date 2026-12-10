@@ -212,12 +212,18 @@ standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
 stations are not imported. Available reports depend on what providers publish.
 This is a live feed, not a historical backfill. Imported reports are shown in
 the SYNOP observation views and Forecasters Desk.
-WIS2 reports are labeled **WIS2 SYNOP**. The dashboard displays the latest
-successful WIS2 database save time and number of observations saved in that
-batch, refreshing every minute. After a dashboard page opens, the asynchronous
+WIS2 reports are labeled **WIS2 SYNOP**. For each observed station, the
+dashboard shows the observation time and the time it was saved to the database,
+refreshing every minute. A station appears only after its report is saved;
+listener failures and empty states are logged on the server, not displayed.
+After a dashboard page opens, the asynchronous
 watchdog starts a five-minute background listener if no listener status exists,
 the listener has failed, or no WIS2 observation has been saved for five
-minutes. It checks every 60 seconds. Signed-in
+minutes. In addition, it starts a listener at 00:00, 03:00, 06:00, 09:00,
+12:00, 15:00, and 18:00 UTC (03:00, 06:00, 09:00, 12:00, 15:00, 18:00, and
+21:00 EAT), even if a recent observation was saved. The watchdog checks every
+60 seconds, so scheduled starts may occur up to a minute after the listed
+time. Signed-in
 technologists and hydrologists can also use **Run WIS2 import now** to start a
 listener immediately. New observations are saved as received and displayed on
 the dashboard's next 60-second refresh. No GitHub token or Actions workflow is

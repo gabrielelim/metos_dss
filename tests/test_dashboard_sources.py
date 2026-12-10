@@ -11,6 +11,7 @@ import pandas as pd
 from import_kenya_metar_synop import import_metar
 from metos.dashboard.app import (
     _check_wis2_watchdog,
+    _synoptic_check_slot,
     request_wis2_import,
     start_wis2_listener,
     start_wis2_watchdog,
@@ -171,26 +172,26 @@ class DashboardSourceTests(unittest.TestCase):
         self.assertEqual(result["display_source"].tolist(), ["WIS2 SYNOP", "Form 737"])
         self.assertEqual(result.iloc[0]["pressure_kind"], "Station pressure")
 
-    def test_wis2_status_distinguishes_saved_pending_and_database_error(self):
-        with patch("metos.dashboard.app.fetch_wis2_save_status", return_value=None):
-            self.assertIn("no database save recorded", update_wis2_save_status(0).children)
-        with patch("metos.dashboard.app.fetch_wis2_save_status",
-                   return_value=("2026-12-05T12:00:00+00:00", 2)):
-            self.assertEqual(
-                update_wis2_save_status(1),
-                "WIS2: saved 2 observation(s) to the database at 2026-12-05T12:00:00+00:00.",
-            )
-        with patch("metos.dashboard.app.fetch_wis2_save_status", side_effect=sqlite3.OperationalError):
-            self.assertIn("unavailable", update_wis2_save_status(2).children)
+    def test_wis2_status_lists_observed_stations_and_hides_errors(self):
+        with patch("metos.dashboard.app.fetch_wis2_station_status", return_value=[]):
+            self.assertEqual(update_wis2_save_status(0), [])
+        rows = [("63740", "HKNA", "2026-12-05T12:00:00+00:00", "2026-12-05T12:05:00+00:00")]
+        with patch("metos.dashboard.app.fetch_wis2_station_status", return_value=rows):
+            (line,) = update_wis2_save_status(1)
+        self.assertEqual(
+            line.children,
+            "WIS2 HKNA: observed 2026-12-05T12:00:00+00:00 UTC; "
+            "saved to the database at 2026-12-05T12:05:00+00:00.",
+        )
+        with patch("metos.dashboard.app.fetch_wis2_station_status", side_effect=sqlite3.OperationalError):
+            self.assertEqual(update_wis2_save_status(2), "")
 
-    def test_watchdog_callback_starts_background_monitor_and_reads_status(self):
-        with patch("metos.dashboard.app.start_wis2_watchdog") as start, \
-             patch("metos.dashboard.app.fetch_wis2_watchdog", return_value=None), \
-             patch("metos.dashboard.app.refresh_wis2_watchdog") as refresh:
-            status = update_wis2_watchdog(0)
-        self.assertIn("starting listener automatically in the background", status.children)
+    def test_watchdog_callback_starts_background_monitor_without_displaying_status(self):
+        with patch("metos.dashboard.app.start_wis2_watchdog") as start:
+            self.assertEqual(update_wis2_watchdog(0), "")
         start.assert_called_once_with()
-        refresh.assert_not_called()
+        with patch("metos.dashboard.app.start_wis2_watchdog", side_effect=RuntimeError):
+            self.assertEqual(update_wis2_watchdog(1), "")
 
     def test_background_watchdog_restarts_listener_when_status_is_missing_stale_or_failed(self):
         with patch("metos.dashboard.app.refresh_wis2_watchdog", return_value=None), \
@@ -226,22 +227,28 @@ class DashboardSourceTests(unittest.TestCase):
             _check_wis2_watchdog()
             start.assert_not_called()
 
-    def test_watchdog_reports_stale_failed_and_missing_states(self):
-        with patch("metos.dashboard.app.start_wis2_watchdog"), \
-             patch("metos.dashboard.app.fetch_wis2_watchdog", return_value=None):
-            self.assertIn("starting listener automatically", update_wis2_watchdog(0).children)
+    def test_background_watchdog_starts_listener_at_listed_synoptic_hours_utc(self):
+        for hour in (0, 3, 6, 9, 12, 15, 18):
+            now = datetime(2026, 12, 10, hour, 0, 30, tzinfo=UTC)
+            self.assertEqual(
+                _synoptic_check_slot(now, None),
+                now.replace(minute=0, second=0, microsecond=0),
+            )
+        self.assertIsNone(
+            _synoptic_check_slot(datetime(2026, 12, 10, 21, 0, tzinfo=UTC), None)
+        )
 
-        with patch("metos.dashboard.app.start_wis2_watchdog"), \
-             patch("metos.dashboard.app.fetch_wis2_watchdog") as fetch:
-            fetch.return_value = ("stale", "2026-12-10T10:00:00+00:00")
-            status = update_wis2_watchdog(0)
-            self.assertIn("no observation saved in 5 minutes", status.children)
-            self.assertIn("retrying", status.children)
-            self.assertEqual(status.style["color"], "#b91c1c")
-            fetch.return_value = ("failed", "2026-12-10T10:59:00+00:00")
-            self.assertIn("background watchdog will retry", update_wis2_watchdog(0).children)
-            fetch.return_value = ("listening", "2026-12-10T10:59:00+00:00")
-            self.assertIn("listening", update_wis2_watchdog(0).children)
+        now = datetime(2026, 12, 10, 12, 0, 30, tzinfo=UTC)
+        last_check = now.replace(minute=59, hour=11, second=30)
+        with patch(
+            "metos.dashboard.app.refresh_wis2_watchdog",
+            return_value=("listening", "2026-12-10T11:59:00+00:00"),
+        ), patch("metos.dashboard.app.start_wis2_listener") as start:
+            _check_wis2_watchdog(now, last_check)
+            start.assert_called_once_with()
+            start.reset_mock()
+            _check_wis2_watchdog(now.replace(second=45), now)
+            start.assert_not_called()
 
     def test_wis2_listener_starts_in_a_background_thread(self):
         with patch("metos.dashboard.app.threading.Thread") as thread_factory:

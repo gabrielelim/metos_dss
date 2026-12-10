@@ -21,6 +21,7 @@ from metos.ingestion.storage import (
     SYNOP_TABLE_SQL,
     WIS2_DETECTIONS_TABLE_SQL,
     WIS2_SAVE_STATUS_TABLE_SQL,
+    WIS2_STATION_STATUS_TABLE_SQL,
     WIS2_WATCHDOG_TABLE_SQL,
     fetch_wis2_save_status,
     get_connection,
@@ -237,6 +238,29 @@ def save_records(records, *, record_detections=False):
                     """,
                     (saved_at, saved),
                 )
+                cursor.execute(WIS2_STATION_STATUS_TABLE_SQL)
+                for record in records:
+                    cursor.execute(
+                        f"""SELECT source FROM kmd_synop_obs
+                            WHERE wmo_station_id = {placeholder}
+                              AND observation_time_utc = {placeholder}""",
+                        (record[0], record[2]),
+                    )
+                    stored = cursor.fetchone()
+                    if stored is None or stored[0] != record[-1]:
+                        continue
+                    cursor.execute(
+                        f"""INSERT INTO wis2_station_status
+                            (wmo_station_id, icao_code, observation_time_utc, saved_at_utc)
+                            VALUES ({','.join([placeholder] * 4)})
+                            ON CONFLICT (wmo_station_id) DO UPDATE SET
+                                icao_code=EXCLUDED.icao_code,
+                                observation_time_utc=EXCLUDED.observation_time_utc,
+                                saved_at_utc=EXCLUDED.saved_at_utc
+                            WHERE wis2_station_status.observation_time_utc
+                                  <= EXCLUDED.observation_time_utc""",
+                        (record[0], record[1], record[2], saved_at),
+                    )
                 cursor.execute(WIS2_WATCHDOG_TABLE_SQL)
                 cursor.execute(
                     f"""UPDATE wis2_watchdog
