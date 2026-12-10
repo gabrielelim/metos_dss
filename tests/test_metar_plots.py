@@ -166,6 +166,18 @@ class ObservationDashboardTests(unittest.TestCase):
         response = dashboard_app.server.test_client().get(logos[0].src)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.mimetype, "image/png")
+        source = Path(__file__).resolve().parents[1] / "assets" / "metOS_Logo.png"
+        self.assertEqual(response.data, source.read_bytes())
+        response.close()
+
+    def test_gears_poster_is_served(self):
+        response = dashboard_app.server.test_client().get(
+            dashboard_app.get_asset_url("gears_poster.jpeg")
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/jpeg")
+        source = Path(__file__).resolve().parents[1] / "assets" / "Gears Poster.jpeg"
+        self.assertEqual(response.data, source.read_bytes())
         response.close()
 
     @patch("metos.dashboard.app.fetch_metar_observations", return_value=pd.DataFrame())

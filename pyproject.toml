@@ -39,5 +39,8 @@ pywis = ["pywis-pubsub>=0.13.0,<0.14"]
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+"metos.dashboard" = ["assets/*.png", "assets/*.jpeg"]
+
 [tool.ruff]
 line-length = 100
