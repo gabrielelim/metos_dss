@@ -66,7 +66,7 @@ class ObservationDashboardTests(unittest.TestCase):
         fetch_metars.assert_called_once_with("2026-12-04", "HKNW")
         fetch_manual.assert_not_called()
         fetch_synop.assert_not_called()
-        traces = component.children[0].children[1].figure.data
+        traces = component.children[1].children[1].figure.data
         self.assertEqual(list(traces[0].y), [24, 25])
         self.assertEqual(list(traces[1].y), [13, 14])
         self.assertEqual(traces[0].x[0].minute, 30)
@@ -117,9 +117,56 @@ class ObservationDashboardTests(unittest.TestCase):
             with patch("metos.ingestion.storage.get_connection",
                        side_effect=lambda: (sqlite3.connect(path), "sqlite")):
                 component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0)
-            trace = component.children[0].children[1].figure.data[0]
+            trace = component.children[1].children[1].figure.data[0]
             self.assertEqual(trace.x[0].minute, 30)
             self.assertEqual(list(trace.y), [24.0])
+
+    @patch("metos.dashboard.app.fetch_metar_observations")
+    def test_meteogram_cards_and_wind_thresholds_use_observed_values(self, fetch_metars):
+        fetch_metars.return_value = self.reports
+        component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0, "METAR")
+        cards = component.children[0].children
+        self.assertEqual(cards[0].children[1].children, "25.0° / 24.0 °C")
+        self.assertEqual(cards[1].children[1].children, "11.0 °C")
+        self.assertEqual(cards[2].children[1].children, "10 kt")
+        self.assertEqual(cards[3].children[1].children, "1014.0 hPa")
+        self.assertIn("QNH · 11:45 UTC", cards[3].children[2].children)
+        figure = component.children[1].children[1].figure
+        self.assertEqual([shape.y0 for shape in figure.layout.shapes], [15, 20])
+        self.assertTrue(all(shape.yref == "y2" for shape in figure.layout.shapes))
+
+    @patch("metos.dashboard.app.fetch_date_observations", return_value=pd.DataFrame())
+    @patch("metos.dashboard.app.fetch_synop_observations")
+    def test_meteogram_handles_missing_measurements_and_sea_level_pressure(self, fetch_synop, _manual):
+        fetch_synop.return_value = pd.DataFrame([{
+            "icao_code": "HKNW", "wmo_station_id": "63742",
+            "observation_time_utc": "2026-12-04T12:15:00+00:00",
+            "temperature_c": None, "dewpoint_c": None, "wind_speed_kt": None,
+            "pressure_hpa": None, "sea_level_pressure_hpa": 1014.0,
+        }])
+        component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0, "SYNOP")
+        cards = component.children[0].children
+        self.assertEqual([card.children[1].children for card in cards], ["—", "—", "—", "1014.0 hPa"])
+        self.assertIn("Sea-level pressure · 12:15 UTC", cards[3].children[2].children)
+
+    def test_metos_logo_is_served_on_all_branding_surfaces(self):
+        def find_logos(component):
+            found = [component] if getattr(component, "alt", None) == "MetOS logo" else []
+            children = getattr(component, "children", None)
+            if not isinstance(children, (list, tuple)):
+                children = [children]
+            for child in children:
+                if child is not None:
+                    found.extend(find_logos(child))
+            return found
+
+        logos = find_logos(dashboard_app.layout)
+        self.assertEqual(len(logos), 3)
+        self.assertEqual(len({logo.src for logo in logos}), 1)
+        response = dashboard_app.server.test_client().get(logos[0].src)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "image/png")
+        response.close()
 
     @patch("metos.dashboard.app.fetch_metar_observations", return_value=pd.DataFrame())
     def test_empty_source_is_explicit(self, _fetch):

@@ -242,6 +242,14 @@ def build_kpi_card(title: str, value: str, subtitle: str, accent: str = "#0f172a
     )
 
 
+def metos_logo(size, **kwargs):
+    return html.Img(
+        src=app.get_asset_url("metos_logo.png"),
+        alt="MetOS logo",
+        style={"width": size, "height": size, "objectFit": "contain", **kwargs},
+    )
+
+
 def nav_button(label: str, icon: str, button_id: str, active: bool):
     return html.Button(
         [html.Span(icon, style={"marginRight": "10px", "fontSize": "15px"}), html.Span(label)],
@@ -455,12 +463,30 @@ def build_technologist_entry_panel(session: dict, selected_station=DEFAULT_STATI
                             dcc.Store(id="synop-preview-store"),
                             dcc.Textarea(
                                 id="raw-synop-input",
-                                placeholder="Paste one land SYNOP: AAXX YYGGiw IIiii ...",
+                                placeholder="Paste AAXX YYGGiw IIiii ... or a station report starting with IIiii",
                                 style={"width": "100%", "height": "90px", "fontFamily": "monospace"},
                             ),
                             html.Div(
-                                "Select the report's UTC date above. Review decoded values before saving.",
+                                "Select the report's UTC date above. For a report without an AAXX "
+                                "header, select its UTC hour and wind indicator below. Review before saving.",
                                 style={"fontSize": "12px", "marginTop": "6px"},
+                            ),
+                            html.Label("Report hour (UTC)", htmlFor="synop-hour"),
+                            dcc.Dropdown(
+                                id="synop-hour",
+                                options=[{"label": f"{hour:02d}:00", "value": hour} for hour in range(24)],
+                                placeholder="Select UTC hour (headerless reports only)",
+                            ),
+                            html.Label("Wind indicator (iw)", htmlFor="synop-wind-indicator"),
+                            dcc.Dropdown(
+                                id="synop-wind-indicator",
+                                options=[
+                                    {"label": "0 · estimated in m/s", "value": "0"},
+                                    {"label": "1 · measured in m/s", "value": "1"},
+                                    {"label": "3 · estimated in knots", "value": "3"},
+                                    {"label": "4 · measured in knots", "value": "4"},
+                                ],
+                                placeholder="Select wind indicator (headerless reports only)",
                             ),
                             html.Button("Decode and preview", id="preview-synop-btn", n_clicks=0),
                             html.Button(
@@ -531,7 +557,11 @@ def render_observations(station, selected_date, source, reports, aviation=False)
 
     figure = make_subplots(
         rows=3, cols=1, shared_xaxes=True, vertical_spacing=0.08,
-        subplot_titles=("Temperature and dewpoint (°C)", "Wind speed (kt)", "Pressure (hPa)"),
+        subplot_titles=(
+            "Temperature and dewpoint (°C)",
+            "Wind speed (kt)" if aviation else "Wind speed (kt) and reference thresholds",
+            "Station, QNH and sea-level pressure (hPa)",
+        ),
     )
     for label, group in reports.groupby("display_source", sort=False):
         x = group["observation_time_utc"].tolist()
@@ -560,6 +590,15 @@ def render_observations(station, selected_date, source, reports, aviation=False)
                 name=f"{label} sea-level pressure", mode="lines+markers",
                 connectgaps=False, legendgroup=label,
             ), row=3, col=1)
+    if not aviation:
+        for speed, label, color in (
+            (15, "15 kt watch reference", "#d97706"),
+            (20, "20 kt alert reference", THEME["swiss_red"]),
+        ):
+            figure.add_hline(
+                y=speed, row=2, col=1, line_dash="dash", line_color=color,
+                annotation_text=label, annotation_position="right",
+            )
     figure.update_layout(
         template="plotly_white", height=600, hovermode="x unified",
         margin={"l": 45, "r": 20, "t": 55, "b": 45},
@@ -598,7 +637,47 @@ def render_observations(station, selected_date, source, reports, aviation=False)
     )
     heading = "Aviation observations" if aviation else "Station meteogram"
     cards = []
-    if aviation:
+    if not aviation:
+        temps = reports["temperature_c"].dropna()
+        wind = reports["wind_speed_kt"].dropna()
+        spread = (reports["temperature_c"] - reports["dewpoint_c"]).dropna()
+        ordered = reports.sort_values("observation_time_utc", kind="stable")
+        pressure = ordered[
+            ordered["pressure_hpa"].notna() | ordered["sea_level_pressure_hpa"].notna()
+        ]
+        latest = pressure.iloc[-1] if not pressure.empty else None
+        if latest is not None and pd.notna(latest["pressure_hpa"]):
+            latest_value, latest_kind = latest["pressure_hpa"], latest["pressure_kind"]
+        elif latest is not None:
+            latest_value, latest_kind = latest["sea_level_pressure_hpa"], "Sea-level pressure"
+        else:
+            latest_value, latest_kind = None, None
+        cards = [html.Div(
+            style={"display": "flex", "gap": "14px", "marginBottom": "16px", "flexWrap": "wrap"},
+            children=[
+                build_kpi_card(
+                    "Daily max / min temperature",
+                    f"{temps.max():.1f}° / {temps.min():.1f} °C" if not temps.empty else "—",
+                    f"{station['name']} ({station['icao']})", THEME["swiss_red"],
+                ),
+                build_kpi_card(
+                    "Minimum dewpoint spread",
+                    f"{spread.min():.1f} °C" if not spread.empty else "—",
+                    "Only paired temperature and dewpoint observations", THEME["teal"],
+                ),
+                build_kpi_card(
+                    "Peak surface wind", f"{wind.max():.0f} kt" if not wind.empty else "—",
+                    "15 / 20 kt chart references; review local limits", THEME["aviation_blue"],
+                ),
+                build_kpi_card(
+                    "Latest pressure", f"{latest_value:.1f} hPa" if latest is not None else "—",
+                    f"{latest_kind} · {latest['observation_time_utc']:%H:%M} UTC"
+                    if latest is not None else "Not reported",
+                    "#334155",
+                ),
+            ],
+        )]
+    else:
         qnh = reports.loc[reports["pressure_kind"] == "QNH", "pressure_hpa"].dropna()
         wind = reports["wind_speed_kt"].dropna()
         spread = (reports["temperature_c"] - reports["dewpoint_c"]).dropna()
@@ -899,16 +978,7 @@ app.layout = html.Div(
                     [
                         html.Div(
                             [
-                                html.Img(
-                                    src=app.get_asset_url("metos_logo.png"),
-                                    alt="MetOS logo",
-                                    style={
-                                        "width": "36px",
-                                        "height": "36px",
-                                        "objectFit": "contain",
-                                        "flex": "0 0 auto",
-                                    },
-                                ),
+                                metos_logo("36px", flex="0 0 auto"),
                                 html.Img(
                                     src=app.get_asset_url("gears_poster.jpeg"),
                                     alt="Gears mark",
@@ -1133,11 +1203,7 @@ app.layout = html.Div(
                     },
                     children=[
                         html.Div([
-                            html.Img(
-                                src=app.get_asset_url("metos_logo.png"),
-                                alt="MetOS logo",
-                                style={"width": "48px", "height": "48px", "objectFit": "contain"},
-                            ),
+                            metos_logo("48px"),
                             html.Img(
                                 src=app.get_asset_url("gears_poster.jpeg"),
                                 alt="Gears mark",
@@ -1235,16 +1301,7 @@ app.layout = html.Div(
                     },
                     children=[
                         html.Div(style={"width": "100%", "maxWidth": "410px"}, children=[
-                        html.Img(
-                            src=app.get_asset_url("metos_logo.png"),
-                            alt="MetOS logo",
-                            style={
-                                "width": "64px",
-                                "height": "64px",
-                                "objectFit": "contain",
-                                "marginBottom": "16px",
-                            },
-                        ),
+                        metos_logo("64px", marginBottom="16px"),
                         html.Div(
                             style={
                                 "display": "flex",
@@ -2438,17 +2495,22 @@ def handle_data_entry(
     State("tech-session-store", "data"),
     State("synop-preview-store", "data"),
     State("db-sync-trigger", "data"),
+    State("synop-hour", "value"),
+    State("synop-wind-indicator", "value"),
     prevent_initial_call=True,
 )
-def handle_synop_entry(_preview, _save, raw, selected_date, session, preview, sync_count):
+def handle_synop_entry(
+    _preview, _save, raw, selected_date, session, preview, sync_count, hour=None, wind_indicator=None,
+):
     if not session or session.get("role") != "technologist":
         return None, None, "Sign in as Technologist to save observations.", dash.no_update
+    current = {"raw": raw, "date": selected_date, "hour": hour, "wind_indicator": wind_indicator}
     if ctx.triggered_id == "save-synop-btn" and (
-        not preview or preview != {"raw": raw, "date": selected_date}
+        not preview or preview != current
     ):
-        return None, None, "Decode the current report and date before saving.", dash.no_update
+        return None, None, "Decode the current report, date and header inputs before saving.", dash.no_update
     try:
-        report = SynopDecoder().decode(raw, selected_date)
+        report = SynopDecoder().decode(raw, selected_date, hour, wind_indicator)
     except ValueError as exc:
         return None, None, str(exc), dash.no_update
 
@@ -2457,6 +2519,7 @@ def handle_synop_entry(_preview, _save, raw, selected_date, session, preview, sy
 
     details = html.Div([
         html.Strong(f"{report.icao_code} ({report.wmo_station_id}) · {report.observation_time_utc}"),
+        html.Div(f"Wind indicator (iw): {report.raw_synop.split()[1][-1]}"),
         html.Div(f"Temperature: {show(report.temperature_c, ' °C')} · Dewpoint: {show(report.dewpoint_c, ' °C')}"),
         html.Div(f"Wind: {show(report.wind_direction_deg, '°')} / {show(report.wind_speed_kt, ' kt')}"),
         html.Div(f"Station pressure: {show(report.pressure_hpa, ' hPa')} · "
@@ -2464,7 +2527,6 @@ def handle_synop_entry(_preview, _save, raw, selected_date, session, preview, sy
         html.Div(f"Cloud: {report.cloud_amount or 'not reported'} · "
                  f"Weather code: {report.present_weather or 'not reported'}"),
     ])
-    current = {"raw": raw, "date": selected_date}
     if ctx.triggered_id == "preview-synop-btn" and _preview:
         return details, current, "Review the decoded values before saving.", dash.no_update
     if ctx.triggered_id == "save-synop-btn" and _save:

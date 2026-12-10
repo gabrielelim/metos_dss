@@ -33,12 +33,25 @@ class SynopDecoder:
     def __init__(self, stations=FORM_737_STATIONS):
         self.stations = {f"63{station['wmo'].zfill(3)}": station["icao"] for station in stations}
 
-    def decode(self, raw: str, selected_date: str) -> DecodedSynop:
+    def decode(
+        self, raw: str, selected_date: str, hour: int | None = None,
+        wind_indicator: str | None = None,
+    ) -> DecodedSynop:
         raw = (raw or "").strip().upper()
         if len(raw) > 5000:
             raise ValueError("SYNOP report is too long.")
         raw = raw.rstrip("=").strip()
         groups = raw.split()
+        if groups and re.fullmatch(r"\d{5}", groups[0]):
+            try:
+                day = date.fromisoformat(selected_date)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid SYNOP date: {exc}") from exc
+            if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
+                raise ValueError("Select the UTC hour for a SYNOP without an AAXX header.")
+            if wind_indicator not in ("0", "1", "3", "4"):
+                raise ValueError("Select the wind indicator for a SYNOP without an AAXX header.")
+            groups = ["AAXX", f"{day.day:02d}{hour:02d}{wind_indicator}", *groups]
         if (len(groups) < 5 or groups[0] != "AAXX"
                 or not re.fullmatch(r"\d{4}[0134]", groups[1])
                 or not re.fullmatch(r"\d{5}", groups[2])
