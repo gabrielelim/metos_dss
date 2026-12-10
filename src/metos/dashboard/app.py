@@ -59,7 +59,13 @@ from metos.ingestion.hydromet_observations import (
 )
 from metos.ingestion import wis2_synop
 from metos.ingestion.observation_time import infer_observation_time_utc
-from metos.ingestion.stations import DEFAULT_STATION_ICAO, FORM_737_STATIONS
+from metos.ingestion.stations import (
+    DASHBOARD_STATIONS,
+    DEFAULT_STATION_ICAO,
+    FORM_737_STATIONS,
+    station_identifier,
+    station_wmo_id,
+)
 from metos.ingestion.storage import (
     SynopRepository,
     fetch_date_observations,
@@ -1054,18 +1060,18 @@ def render_hydromet_workspace(active_nav, session):
 def update_hydromet_monitor(icao, selected_date, _sync, source, _refresh):
     icao = icao or DEFAULT_STATION_ICAO
     station = next(
-        (item for item in FORM_737_STATIONS if item["icao"] == icao),
+        (item for item in DASHBOARD_STATIONS if station_identifier(item) == icao),
         next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO),
     )
     if source == "METAR":
         imported = fetch_metar_observations(selected_date, icao)
         manual = pd.DataFrame()
     else:
-        imported = fetch_synop_observations(selected_date, icao, f"63{station['wmo'].zfill(3)}")
+        imported = fetch_synop_observations(selected_date, icao, station_wmo_id(station))
         manual = fetch_date_observations(selected_date)
         if not manual.empty:
             manual = manual[manual["icao_code"] == icao]
-    reports = prepare_observations(source, imported, manual, FORM_737_STATIONS)
+    reports = prepare_observations(source, imported, manual, DASHBOARD_STATIONS)
     frame = pd.DataFrame()
     if not reports.empty:
         frame = reports.assign(
@@ -1425,8 +1431,9 @@ def handle_synop_entry(
 )
 def filter_station_dropdown(selected_region, selected_station):
     options = [
-        {"label": f"{station['name']} ({station['icao']})", "value": station["icao"]}
-        for station in FORM_737_STATIONS
+        {"label": f"{station['name']} ({station_identifier(station)})",
+         "value": station_identifier(station)}
+        for station in DASHBOARD_STATIONS
         if selected_region == "ALL" or station["region"] == selected_region
     ]
     values = {option["value"] for option in options}
@@ -1460,7 +1467,7 @@ def render_main_section(
         return None
     icao = icao or DEFAULT_STATION_ICAO
     station = next(
-        (item for item in FORM_737_STATIONS if item["icao"] == icao),
+        (item for item in DASHBOARD_STATIONS if station_identifier(item) == icao),
         next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO),
     )
     if active_nav == "climate":
@@ -1487,7 +1494,7 @@ def render_main_section(
         )
         manual = pd.DataFrame()
     else:
-        wmo = f"63{station['wmo'].zfill(3)}"
+        wmo = station_wmo_id(station)
         imported = pd.concat(
             [
                 fetch_synop_observations(
@@ -1502,7 +1509,7 @@ def render_main_section(
         )
         if not all_stations and not manual.empty:
             manual = manual[manual["icao_code"] == icao]
-    reports = prepare_observations(source, imported, manual, FORM_737_STATIONS)
+    reports = prepare_observations(source, imported, manual, DASHBOARD_STATIONS)
     if window and not reports.empty:
         times = reports["observation_time_utc"]
         reports = reports[(times >= window[0]) & (times < window[1])]

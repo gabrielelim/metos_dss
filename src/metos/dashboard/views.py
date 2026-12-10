@@ -14,6 +14,7 @@ from metos.dashboard.presentation import (
     compute_alert_styles,
     load_matrix_from_db,
 )
+from metos.ingestion.stations import station_identifier, station_wmo_id
 
 
 def render_observations(station, selected_date, source, reports, aviation=False, window=None):
@@ -21,7 +22,8 @@ def render_observations(station, selected_date, source, reports, aviation=False,
         f"{window[0]:%Y-%m-%d %H:%M}–{window[1]:%Y-%m-%d %H:%M} UTC"
         if window else f"{selected_date} UTC"
     )
-    title = f"{source} observations · {station['name']} ({station['icao']}) · {period}"
+    identifier = station_identifier(station)
+    title = f"{source} observations · {station['name']} ({identifier}) · {period}"
     if reports.empty:
         return html.Div(
             style=CARD_STYLE,
@@ -118,7 +120,7 @@ def render_observations(station, selected_date, source, reports, aviation=False,
         barmode="group",
         hovermode="x unified",
         margin={"l": 45, "r": 20, "t": 55, "b": 45},
-        uirevision=f"{source}-{station['icao']}-{selected_date}-{window}",
+        uirevision=f"{source}-{identifier}-{selected_date}-{window}",
     )
     day_start = datetime.fromisoformat(selected_date).replace(tzinfo=timezone.utc)
     figure.update_xaxes(range=list(window) if window else [day_start, day_start + timedelta(days=1)])
@@ -188,7 +190,7 @@ def render_observations(station, selected_date, source, reports, aviation=False,
                     build_kpi_card(
                         "Period max / min temperature" if window else "Daily max / min temperature",
                         f"{temps.max():.1f}° / {temps.min():.1f} °C" if not temps.empty else "—",
-                        f"{station['name']} ({station['icao']})",
+                        f"{station['name']} ({identifier})",
                         THEME["swiss_red"],
                     ),
                     build_kpi_card(
@@ -294,6 +296,8 @@ def render_observations(station, selected_date, source, reports, aviation=False,
 
 
 def render_hydromet(station, frame, selected_date):
+    identifier = station_identifier(station)
+    elevation = f" · {station['elev_ft']:,} ft" if station["elev_ft"] is not None else ""
     rain_estimates = {"": 0.0, "BR": 0.0, "FG": 0.0, "SH": 2.5, "RA": 6.0, "+RA": 16.5, "TS": 22.0}
     hourly_rain = [
         rain_estimates.get(str(frame.loc[hour]["present_wx_code"] or ""), 0.0)
@@ -348,8 +352,8 @@ def render_hydromet(station, frame, selected_date):
                     build_kpi_card(
                         "Reference station",
                         station["name"],
-                        f"{station['icao']} · WMO {station['wmo']} · {station['region']} · "
-                        f"{station['elev_ft']:,} ft",
+                        f"{identifier} · WMO {station_wmo_id(station)} · {station['region']}"
+                        f"{elevation}",
                         "#1d4ed8",
                     ),
                     build_kpi_card(
@@ -372,6 +376,7 @@ def render_hydromet(station, frame, selected_date):
 
 
 def render_forecasters(station, selected_region, selected_date, source, reports):
+    identifier = station_identifier(station)
     records = load_matrix_from_db(reports)
     columns = build_columns(selected_region)
     visible = [column["id"] for column in columns if column["id"] != "HOURS"]
@@ -386,7 +391,7 @@ def render_forecasters(station, selected_region, selected_date, source, reports)
                     "flexWrap": "wrap",
                 },
                 children=[
-                    build_kpi_card("Station", station["name"], station["icao"], "#1d4ed8"),
+                    build_kpi_card("Station", station["name"], identifier, "#1d4ed8"),
                     build_kpi_card(
                         "Synoptic date",
                         selected_date,

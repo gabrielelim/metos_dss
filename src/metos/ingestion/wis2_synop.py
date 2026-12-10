@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import eccodes
 import paho.mqtt.client as mqtt
 
-from metos.ingestion.stations import FORM_737_STATIONS
+from metos.ingestion.stations import FORM_737_STATIONS, WIS2_SYNOPTIC_STATIONS
 from metos.ingestion.storage import (
     SYNOP_TABLE_SQL,
     WIS2_DETECTIONS_TABLE_SQL,
@@ -38,6 +38,9 @@ STATIONS = {
     f"63{station['wmo'].zfill(3)}": station["icao"]
     for station in FORM_737_STATIONS
 }
+# Form 737 identifiers remain canonical where a national SYNOP entry overlaps.
+for station_id in WIS2_SYNOPTIC_STATIONS:
+    STATIONS.setdefault(station_id, WIS2_SYNOPTIC_STATIONS[station_id])
 
 
 def save_status_is_stale(max_age_minutes, *, now=None):
@@ -71,8 +74,10 @@ def _station_id(handle):
     issuer = _value(handle, "wigosIssuerOfIdentifier")
     issue = _value(handle, "wigosIssueNumber")
     local = _value(handle, "wigosLocalIdentifierCharacter")
-    if (series, issuer, issue) == (0, 20000, 0) and local:
-        return str(local).strip()
+    if series == 0 and issuer in (20000, 404) and issue in (0, 300) and local:
+        match = re.search(r"(\d{5})$", str(local).strip())
+        if match:
+            return match.group(1)
     return None
 
 

@@ -2,6 +2,8 @@
 
 import pandas as pd
 
+from metos.ingestion.stations import station_identifier, station_wmo_id
+
 
 def prepare_observations(source, imported, manual, stations):
     imported = imported.copy()
@@ -19,7 +21,10 @@ def prepare_observations(source, imported, manual, stations):
         imported["sea_level_pressure_hpa"] = None
         frames = [imported]
     else:
-        station_ids = {f"63{item['wmo'].zfill(3)}": item["icao"] for item in stations}
+        station_ids = {
+            station_wmo_id(item): station_identifier(item)
+            for item in stations
+        }
         if not imported.empty:
             imported["icao_code"] = imported["icao_code"].where(
                 imported["icao_code"].notna() & imported["icao_code"].ne(""),

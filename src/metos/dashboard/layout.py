@@ -4,9 +4,14 @@ from dash import dcc, html
 
 from metos.dashboard.components import CARD_STYLE, THEME, nav_button
 from metos.dashboard.presentation import HOURS_LIST
-from metos.ingestion.stations import DEFAULT_STATION_ICAO, FORM_737_STATIONS
+from metos.ingestion.stations import (
+    DASHBOARD_STATIONS,
+    DEFAULT_STATION_ICAO,
+    FORM_737_STATIONS,
+    station_identifier,
+)
 
-REGIONS = ["ALL", *dict.fromkeys(station["region"] for station in FORM_737_STATIONS)]
+REGIONS = ["ALL", *dict.fromkeys(station["region"] for station in DASHBOARD_STATIONS)]
 
 
 def build_technologist_entry_panel(session: dict, selected_station=DEFAULT_STATION_ICAO):
@@ -516,10 +521,10 @@ def build_layout(app):
                                                 id="station-selector",
                                                 options=[
                                                     {
-                                                        "label": f"{s['name']} ({s['icao']})",
-                                                        "value": s["icao"],
+                                                        "label": f"{s['name']} ({station_identifier(s)})",
+                                                        "value": station_identifier(s),
                                                     }
-                                                    for s in FORM_737_STATIONS
+                                                    for s in DASHBOARD_STATIONS
                                                 ],
                                                 value=DEFAULT_STATION_ICAO,
                                                 clearable=False,

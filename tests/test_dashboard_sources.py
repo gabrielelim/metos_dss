@@ -29,6 +29,7 @@ from metos.ingestion.storage import (
     parse_raw_metar,
     save_observation,
 )
+from metos.ingestion.stations import DASHBOARD_STATIONS
 
 
 class DashboardSourceTests(unittest.TestCase):
@@ -149,6 +150,15 @@ class DashboardSourceTests(unittest.TestCase):
         self.assertCountEqual(result["display_source"].tolist(), [
             "WIS2 SYNOP", "WIS2 SYNOP", "Technologist SYNOP", "Imported SYNOP",
         ])
+
+    def test_synop_without_icao_uses_wmo_as_dashboard_identifier(self):
+        imported = pd.DataFrame([{
+            "icao_code": None, "wmo_station_id": "63686",
+            "observation_time_utc": "2026-12-05T12:00:00+00:00",
+            "temperature_c": 24, "source": "WIS2 BUFR",
+        }])
+        result = prepare_observations("SYNOP", imported, pd.DataFrame(), DASHBOARD_STATIONS)
+        self.assertEqual(result.iloc[0]["icao_code"], "63686")
 
     def test_projected_wis2_rows_are_labeled_and_not_duplicated(self):
         imported = pd.DataFrame([{

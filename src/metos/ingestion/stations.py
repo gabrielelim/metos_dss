@@ -1,4 +1,4 @@
-"""Stations used by the Form 737 dashboard."""
+"""Station catalogues used by dashboards and SYNOP ingestion."""
 
 DEFAULT_STATION_ICAO = "HKNC"
 
@@ -228,4 +228,77 @@ FORM_737_STATIONS = [
         "is_aero": False,
         "elev_ft": 2820,
     },
+]
+
+NATIONAL_SYNOPTIC_STATION_ROWS = (
+    ("63612", "Lodwar", "HKLO", 506),
+    ("63616", "Lokori", None, None),
+    ("63619", "Moyale", "HKMY", 1113),
+    ("63624", "Mandera", "HKMA", 331),
+    ("63641", "Marsabit", "HKMB", 1345),
+    ("63660", "Chwele", None, None),
+    ("63661", "Kitale", "HKKT", 1875),
+    ("63662", "Bumula", None, None),
+    ("63663", "Alupe (Busia)", None, None),
+    ("63670", "Garbatulla", None, None),
+    ("63671", "Wajir", "HKWJ", 244),
+    ("63681", "Kakamega Met AWS", None, None),
+    ("63686", "Eldoret (Kapsoya)", None, 2133),
+    ("63687", "Kakamega", "HKKG", 1530),
+    ("63688", "Eldoret International Airport", "HKEL", 1941),
+    ("63694", "Nanyuki", "HKNY", None),
+    ("63695", "Meru", None, 1618),
+    ("63707", "Bomet", None, None),
+    ("63708", "Kisumu International Airport", "HKKI", 1149),
+    ("63709", "Kisii", None, 1771),
+    ("63710", "Kericho", "HKKR", 1976),
+    ("63711", "Suba", None, 1143),
+    ("63714", "Nakuru", "HKNK", 1901),
+    ("63717", "Nyeri", "HKNI", 1798),
+    ("63719", "Embu AWS", None, None),
+    ("63720", "Embu", None, 1494),
+    ("63721", "Bura", None, None),
+    ("63723", "Garissa", "HKGA", 128),
+    ("63737", "Narok", "HKNO", 1585),
+    ("63738", "Ngong AWS / Magadi", None, None),
+    ("63740", "Nairobi / Jomo Kenyatta International Airport (JKIA)", "HKJK", 1624),
+    ("63741", "Nairobi / Dagoretti Corner (HQ & Upper-Air)", "HKNC", 1798),
+    ("63742", "Nairobi / Wilson Airport", "HKNW", 1679),
+    ("63747", "Dagoretti Corner AWS", None, None),
+    ("63766", "Makindu", "HKMU", 998),
+    ("63772", "Lamu (Manda)", "HKLU", 30),
+    ("63793", "Voi", "HKVO", 579),
+    ("63799", "Malindi", "HKML", 23),
+    ("63820", "Mombasa / Moi International Airport", "HKMO", 55),
+)
+
+WIS2_SYNOPTIC_STATIONS = {
+    wmo_id: icao for wmo_id, _name, icao, _elevation_m in NATIONAL_SYNOPTIC_STATION_ROWS
+}
+
+
+def station_wmo_id(station):
+    return f"63{station['wmo'].zfill(3)}"
+
+
+def station_identifier(station):
+    return station["icao"] or station_wmo_id(station)
+
+
+_FORM_737_WMO_IDS = {station_wmo_id(station) for station in FORM_737_STATIONS}
+DASHBOARD_STATIONS = [
+    *FORM_737_STATIONS,
+    *[
+        {
+            "region": "NATIONAL SYNOPTIC",
+            "icao": icao,
+            "wmo": wmo_id[-3:],
+            "name": name,
+            "basin": "Unassigned",
+            "is_aero": False,
+            "elev_ft": round(elevation_m * 3.28084) if elevation_m is not None else None,
+        }
+        for wmo_id, name, icao, elevation_m in NATIONAL_SYNOPTIC_STATION_ROWS
+        if wmo_id not in _FORM_737_WMO_IDS
+    ],
 ]
