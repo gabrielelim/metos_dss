@@ -101,6 +101,41 @@ class PywisListenerTests(unittest.TestCase):
             StationListener(self.config).on_message(self.client, None, self.message)
         self.client.ack.assert_not_called()
 
+    @patch("metos.ingestion.wis2_synop.download")
+    def test_text_notification_is_saved_as_fm12(self, download):
+        download.return_value = b"AAXX 05124 63741 42580 50906 10206 20140 38257 40149 84201="
+        self.message.payload = json.dumps({
+            "properties": {"datetime": "2026-12-05T12:00:00Z"},
+            "links": [{
+                "rel": "canonical", "type": "text/plain",
+                "href": "https://wis2globalcache.s3.amazonaws.com/report.txt",
+            }],
+        }).encode()
+        listener = StationListener(self.config)
+        with patch.object(wis2_synop, "get_connection",
+                          side_effect=lambda: (sqlite3.connect(self.path / "obs.db"), "sqlite")):
+            listener.on_message(self.client, None, self.message)
+        self.assertEqual((listener.notifications, listener.matched, listener.saved), (1, 1, 1))
+        self.assertEqual(len(list(self.config.storage_path.glob("*.txt"))), 1)
+        self.client.ack.assert_called_once_with(1, 1)
+        with sqlite3.connect(self.path / "obs.db") as conn:
+            self.assertEqual(conn.execute(
+                "SELECT icao_code, temperature_c, source FROM kmd_synop_obs"
+            ).fetchone(), ("HKNC", 20.6, "WIS2 FM-12"))
+
+    @patch("metos.ingestion.wis2_synop.download")
+    def test_invalid_fm12_timestamp_is_logged_and_acknowledged(self, download):
+        download.return_value = b"AAXX 05124 63741 42580 50906 10206 20140 38257 40149 84201="
+        self.message.payload = json.dumps({"links": [{
+            "rel": "canonical", "type": "text/plain",
+            "href": "https://wis2globalcache.s3.amazonaws.com/report.txt",
+        }]}).encode()
+        listener = StationListener(self.config)
+        with self.assertLogs("metos.ingestion.wis2_synop", level="WARNING"):
+            listener.on_message(self.client, None, self.message)
+        self.assertEqual((listener.matched, listener.saved), (0, 0))
+        self.client.ack.assert_called_once_with(1, 1)
+
     def test_listener_subscribes_and_requires_confirmation(self):
         wrapper = MagicMock()
         callbacks = {}

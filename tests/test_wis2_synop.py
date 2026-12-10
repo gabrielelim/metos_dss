@@ -1,8 +1,10 @@
+import base64
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import eccodes
@@ -47,6 +49,106 @@ def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
 
 
 class Wis2SynopTests(unittest.TestCase):
+    def test_inline_fm12_multistation_and_previous_day(self):
+        bulletin = (
+            b"SMKE01 HKNA 312300\nAAXX 31234 63741 42580 50906 10206 20140 38257 40149 84201="
+            b"63740 42580 50906 10206 20140 38257 40149 84201="
+            b"99999 42580 50906 10206 20140 38257 40149 84201="
+        )
+        payload = json.dumps({"properties": {
+            "datetime": "2027-01-01T00:05:00Z",
+            "content": {"value": base64.b64encode(bulletin).decode()},
+        }})
+        kind, data, url, timestamp = wis2_synop.notification_source(
+            payload, wis2_synop.DEFAULT_CACHE_HOST
+        )
+        self.assertEqual((kind, url), ("fm12", None))
+        records = wis2_synop.decode_fm12(data, timestamp)
+        self.assertEqual([row[:3] for row in records], [
+            ("63741", "HKNC", "2026-12-31T23:00:00+00:00"),
+            ("63740", "HKNA", "2026-12-31T23:00:00+00:00"),
+        ])
+        self.assertEqual((records[0][3], records[0][4], records[0][-1]), (20.6, 14.0, "WIS2 FM-12"))
+        self.assertTrue(records[0][-2].startswith("AAXX 31234 63741"))
+
+    def test_fm12_requires_unambiguous_datetime_and_trusted_links(self):
+        bulletin = b"AAXX 05124 63741 42580 50906 10206 20140 38257 40149 84201="
+        with self.assertRaises(TypeError):
+            wis2_synop.decode_fm12(bulletin, None)
+        for timestamp in ("2026-12-05T12:00:00", "not a date"):
+            with self.subTest(timestamp=timestamp), self.assertRaises(ValueError):
+                wis2_synop.decode_fm12(bulletin, timestamp)
+        self.assertEqual(wis2_synop.decode_fm12(bulletin, "2026-12-08T12:00:00Z"), [])
+        payload = json.dumps({
+            "properties": {"datetime": "2026-12-05T12:00:00Z"},
+            "links": [{"rel": "canonical", "type": "text/plain", "href": "https://example.org/a"}],
+        })
+        with self.assertRaises(ValueError):
+            wis2_synop.notification_source(payload, wis2_synop.DEFAULT_CACHE_HOST)
+        with self.assertRaises(ValueError):
+            wis2_synop.notification_source(
+                json.dumps({"properties": {"content": {"value": "!!"}}}),
+                wis2_synop.DEFAULT_CACHE_HOST,
+            )
+        with patch.object(wis2_synop, "MAX_FILE_BYTES", 3), self.assertRaises(ValueError):
+            wis2_synop.notification_source(
+                json.dumps({"properties": {"content": {"value": "AAAAAA=="}}}),
+                wis2_synop.DEFAULT_CACHE_HOST,
+            )
+
+    def test_empty_inline_content_falls_back_to_bufr_link(self):
+        url = f"https://{wis2_synop.DEFAULT_CACHE_HOST}/report.bufr4"
+        payload = json.dumps({
+            "properties": {"content": {}},
+            "links": [{"rel": "canonical", "type": "application/bufr", "href": url}],
+        })
+        self.assertEqual(
+            wis2_synop.notification_source(payload, wis2_synop.DEFAULT_CACHE_HOST),
+            ("bufr", None, url, None),
+        )
+
+    def test_listener_saves_fm12_without_overwriting_manual_synop(self):
+        payload = json.dumps({
+            "properties": {"datetime": "2026-12-05T12:00:00Z"},
+            "links": [{
+                "rel": "canonical", "type": "text/plain",
+                "href": f"https://{wis2_synop.DEFAULT_CACHE_HOST}/report.txt",
+            }],
+        }).encode()
+        bulletin = (
+            b"AAXX 05124 63741 42580 50906 10206 20140 38257 40149 84201="
+            b"63740 42580 50906 10206 20140 38257 40149 84201="
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            with sqlite3.connect(path) as conn:
+                conn.execute(wis2_synop.SYNOP_TABLE_SQL)
+                conn.execute(
+                    "INSERT INTO kmd_synop_obs (wmo_station_id, observation_time_utc, temperature_c, source) "
+                    "VALUES (?, ?, ?, ?)",
+                    ("63741", "2026-12-05T12:00:00+00:00", 30, "Technologist SYNOP"),
+                )
+            client = MagicMock()
+            client.ack.return_value = wis2_synop.mqtt.MQTT_ERR_SUCCESS
+            message = SimpleNamespace(payload=payload, qos=1, mid=1, topic="test")
+            def loop(timeout):
+                client.on_subscribe(client, None, 1, [MagicMock(is_failure=False)], None)
+                client.on_message(client, None, message)
+                return wis2_synop.mqtt.MQTT_ERR_SUCCESS
+            client.loop.side_effect = loop
+            with patch.object(wis2_synop.mqtt, "Client", return_value=client), \
+                 patch.object(wis2_synop.time, "monotonic", side_effect=[0, 0, 0, 301]), \
+                 patch.object(wis2_synop, "download", return_value=bulletin), \
+                 patch.object(wis2_synop, "get_connection",
+                              side_effect=lambda: (sqlite3.connect(path), "sqlite")):
+                wis2_synop.run("broker", wis2_synop.DEFAULT_CACHE_HOST, "client", duration_seconds=300)
+            client.ack.assert_called_once_with(1, 1)
+            with sqlite3.connect(path) as conn:
+                rows = conn.execute(
+                    "SELECT wmo_station_id, temperature_c, source FROM kmd_synop_obs ORDER BY wmo_station_id"
+                ).fetchall()
+            self.assertEqual(rows, [("63740", 20.6, "WIS2 FM-12"), ("63741", 30, "Technologist SYNOP")])
+
     def test_dashboard_tanzania_station_is_imported(self):
         records = wis2_synop.decode_bufr(bufr_fixture(False, (791, 741, 351)))
         self.assertEqual(records[0][:3], ("63791", "HTKJ", "2026-12-06T12:00:00+00:00"))

@@ -89,19 +89,22 @@ class StationListener:
     def on_message(self, client, userdata, message):
         self.notifications += 1
         try:
-            url = wis2_synop.notification_url(message.payload, self.config.cache_host)
+            source = wis2_synop.notification_source(message.payload, self.config.cache_host)
         except (ValueError, KeyError, TypeError) as exc:
             LOG.warning("Ignoring invalid or untrusted WIS2 notification: %s", exc)
-            url = None
-        if url:
-            data = wis2_synop.download(url)
-            records = wis2_synop.decode_bufr(data)
+            source = None
+        if source:
+            kind, data, url, timestamp = source
+            if url:
+                data = wis2_synop.download(url)
+            records = wis2_synop.decode_notification_data(kind, data, timestamp)
             if records:
                 self.matched += len(records)
                 self.stations.update(record[1] for record in records)
                 if not self.dry_run:
                     self.config.storage_path.mkdir(parents=True, exist_ok=True)
-                    filename = self.config.storage_path / f"{hashlib.sha256(data).hexdigest()}.bufr4"
+                    suffix = "bufr4" if kind == "bufr" else "txt"
+                    filename = self.config.storage_path / f"{hashlib.sha256(data).hexdigest()}.{suffix}"
                     temporary = None
                     try:
                         with tempfile.NamedTemporaryFile(dir=self.config.storage_path, delete=False) as file:
@@ -110,7 +113,7 @@ class StationListener:
                         try:
                             os.link(temporary, filename)
                         except FileExistsError:
-                            LOG.debug("BUFR file already stored: %s", filename)
+                            LOG.debug("WIS2 file already stored: %s", filename)
                     finally:
                         if temporary is not None:
                             temporary.unlink(missing_ok=True)
