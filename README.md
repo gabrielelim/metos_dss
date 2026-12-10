@@ -13,7 +13,10 @@ The Meteograms period selector defaults to the last 24 hours and offers 6 to
 other date it ends at midnight after the selected date. The chart, summary
 cards and table use the same window, including reports from preceding dates.
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
-and pressure at each report's actual UTC time. Imported SYNOP and manual Form
+and pressure at each report's actual UTC time. Temperature, dewpoint and
+pressure traces are linearly connected across missing values for display only;
+no interpolated observations are added to the database or table. Wind speed is
+shown as grouped bars. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
 station pressure and sea-level pressure are not labelled as QNH. The station
 meteogram shows observed period extremes, paired temperature/dewpoint
