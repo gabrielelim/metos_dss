@@ -114,6 +114,12 @@ class Wis2SynopTests(unittest.TestCase):
         self.assertEqual((records[0][3], records[0][4], records[0][-1]), (20.6, 14.0, "WIS2 FM-12"))
         self.assertTrue(records[0][-2].startswith("AAXX 31234 63741"))
 
+    def test_national_station_without_icao_decodes_fm12(self):
+        bulletin = b"AAXX 06124 63686 42580 50906 10206 20140 38257 40149 84201="
+        records = wis2_synop.decode_fm12(bulletin, "2026-12-06T12:00:00Z")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0][:3], ("63686", None, "2026-12-06T12:00:00+00:00"))
+
     def test_fm12_requires_unambiguous_datetime_and_trusted_links(self):
         bulletin = b"AAXX 05124 63741 42580 50906 10206 20140 38257 40149 84201="
         with self.assertRaises(TypeError):
@@ -283,6 +289,21 @@ class Wis2SynopTests(unittest.TestCase):
                 observation = storage.fetch_date_observations("2026-12-06")
             row = observation.loc[observation["icao_code"] == "HKNA"].iloc[0]
             self.assertEqual((row["temp_dry_c"], row["source"]), (30, "Form 737"))
+
+    def test_station_without_icao_does_not_block_saves_or_daily_backfill(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False, (686, 741, 351)))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
+            with patch.object(wis2_synop, "get_connection", side_effect=connect), \
+                 patch.object(storage, "get_connection", side_effect=connect):
+                self.assertEqual(wis2_synop.save_records(records), 2)
+                observations = storage.fetch_date_observations("2026-12-06")
+                self.assertEqual(set(observations["icao_code"]), {"63686", "HKNC"})
+                with sqlite3.connect(path) as conn:
+                    conn.execute("DELETE FROM kmd_meteogram_obs")
+                observations = storage.fetch_date_observations("2026-12-06")
+                self.assertEqual(set(observations["icao_code"]), {"63686", "HKNC"})
 
     def test_save_status_tracks_only_successful_database_writes(self):
         records = wis2_synop.decode_bufr(bufr_fixture(False))

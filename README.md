@@ -23,6 +23,9 @@ meteogram shows observed period extremes, paired temperature/dewpoint
 spread, peak wind and the latest available pressure with its type. Its 15 and
 20 kt wind lines are visual references, not station-specific operational limits.
 The Forecasters Desk uses the same source selector for its station matrix. The
+recorded station-hours count reflects populated station/hour cells for the
+selected UTC date, region and source. Stations without an ICAO code use their
+WMO number as the dashboard identifier.
 Hydromet weather-code monitor is illustrative, not measured precipitation;
 measured rainfall and water levels appear in a separate Hydromet tab. Climate
 Analysis remains illustrative. Observation views refresh every minute while

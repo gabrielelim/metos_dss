@@ -16,7 +16,7 @@ from datetime import datetime, timedelta, timezone
 import eccodes
 import paho.mqtt.client as mqtt
 
-from metos.ingestion.stations import FORM_737_STATIONS, WIS2_SYNOPTIC_STATIONS
+from metos.ingestion.stations import DASHBOARD_STATIONS, FORM_737_STATIONS, WIS2_SYNOPTIC_STATIONS
 from metos.ingestion.storage import (
     SYNOP_TABLE_SQL,
     WIS2_DETECTIONS_TABLE_SQL,
@@ -375,7 +375,7 @@ def decode_fm12(data, timestamp):
     except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError(f"Invalid FM-12 notification: {exc}") from exc
 
-    decoder = SynopDecoder()
+    decoder = SynopDecoder(DASHBOARD_STATIONS)
     records = []
     header = None
     for part in text.split("="):

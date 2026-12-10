@@ -227,7 +227,7 @@ def save_wis2_observations(records):
                     (
                         observed_at.date().isoformat(),
                         observed_at.strftime("%H%M"),
-                        record[1],
+                        record[1] or record[0],
                         record[3],
                         record[4],
                         record[5],

@@ -7,7 +7,6 @@ from metos.dashboard.presentation import HOURS_LIST
 from metos.ingestion.stations import (
     DASHBOARD_STATIONS,
     DEFAULT_STATION_ICAO,
-    FORM_737_STATIONS,
     station_identifier,
 )
 
@@ -67,10 +66,10 @@ def build_technologist_entry_panel(session: dict, selected_station=DEFAULT_STATI
                                                 id="entry-station",
                                                 options=[
                                                     {
-                                                        "label": f"{s['icao']} · {s['name']}",
-                                                        "value": s["icao"],
+                                                        "label": f"{station_identifier(s)} · {s['name']}",
+                                                        "value": station_identifier(s),
                                                     }
-                                                    for s in FORM_737_STATIONS
+                                                    for s in DASHBOARD_STATIONS
                                                 ],
                                                 value=selected_station,
                                                 clearable=False,
