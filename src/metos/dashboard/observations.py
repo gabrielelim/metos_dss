@@ -45,8 +45,38 @@ def prepare_observations(source, imported, manual, stations):
                 manual["obs_date"] + "T" + manual["obs_hour_utc"].str[:2] + ":"
                 + manual["obs_hour_utc"].str[2:] + ":00+00:00"
             )
+        if (
+            not imported.empty
+            and not manual.empty
+            and "source" in imported.columns
+            and "source" in manual.columns
+        ):
+            imported_wis2 = imported[
+                imported["source"].isin(["WIS2 BUFR", "WIS2 FM-12"])
+            ]
+            if not imported_wis2.empty:
+                imported_keys = set(zip(
+                    imported_wis2["icao_code"],
+                    pd.to_datetime(imported_wis2["observation_time_utc"], utc=True),
+                ))
+                manual_keys = pd.Series(
+                    list(zip(
+                        manual["icao_code"],
+                        pd.to_datetime(manual["observation_time_utc"], utc=True),
+                    )),
+                    index=manual.index,
+                )
+                duplicate_wis2 = (
+                    manual["source"].isin(["WIS2 BUFR", "WIS2 FM-12"])
+                    & manual_keys.isin(imported_keys)
+                )
+                manual = manual.loc[~duplicate_wis2].copy()
         manual["display_source"] = "Form 737"
         manual["pressure_kind"] = "QNH"
+        if "source" in manual.columns:
+            wis2_rows = manual["source"].isin(["WIS2 BUFR", "WIS2 FM-12"])
+            manual.loc[wis2_rows, "display_source"] = "WIS2 SYNOP"
+            manual.loc[wis2_rows, "pressure_kind"] = "Station pressure"
         manual["sea_level_pressure_hpa"] = None
         manual["raw_report"] = None
         if not manual.empty:

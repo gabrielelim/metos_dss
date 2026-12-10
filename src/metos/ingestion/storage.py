@@ -82,7 +82,7 @@ def get_connection():
 
 
 def init_db():
-    """Creates the kmd_meteogram_obs table if it does not exist."""
+    """Create or migrate the dashboard observation table."""
     conn, dialect = get_connection()
     sql = """
         CREATE TABLE IF NOT EXISTS kmd_meteogram_obs (
@@ -97,11 +97,25 @@ def init_db():
             cloud_oktas     INTEGER,
             present_wx_code TEXT,
             updated_at      TEXT,
+            source          TEXT NOT NULL DEFAULT 'Form 737',
             PRIMARY KEY (obs_date, obs_hour_utc, icao_code)
         );
     """
     with conn:
-        conn.cursor().execute(sql)
+        cursor = conn.cursor()
+        cursor.execute(sql)
+        if dialect == "postgres":
+            cursor.execute(
+                "ALTER TABLE kmd_meteogram_obs "
+                "ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'Form 737'"
+            )
+        else:
+            cursor.execute("PRAGMA table_info(kmd_meteogram_obs)")
+            if "source" not in {row[1] for row in cursor.fetchall()}:
+                cursor.execute(
+                    "ALTER TABLE kmd_meteogram_obs "
+                    "ADD COLUMN source TEXT NOT NULL DEFAULT 'Form 737'"
+                )
     conn.close()
 
 
@@ -122,13 +136,14 @@ def save_observation(record: dict):
         record.get("cloud_oktas"),
         record.get("present_wx_code", ""),
         now_iso,
+        record.get("source", "Form 737"),
     )
     sql = """
         INSERT INTO kmd_meteogram_obs (
             obs_date, obs_hour_utc, icao_code, temp_dry_c, dewpoint_c,
-            wind_dir_deg, wind_speed_kt, pressure_hpa, cloud_oktas,
-            present_wx_code, updated_at
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            wind_dir_deg, wind_speed_kt, pressure_hpa, cloud_oktas, present_wx_code,
+            updated_at, source
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (obs_date, obs_hour_utc, icao_code) DO UPDATE SET
             temp_dry_c = EXCLUDED.temp_dry_c,
             dewpoint_c = EXCLUDED.dewpoint_c,
@@ -137,7 +152,8 @@ def save_observation(record: dict):
             pressure_hpa = EXCLUDED.pressure_hpa,
             cloud_oktas = EXCLUDED.cloud_oktas,
             present_wx_code = EXCLUDED.present_wx_code,
-            updated_at = EXCLUDED.updated_at;
+            updated_at = EXCLUDED.updated_at,
+            source = EXCLUDED.source;
     """
     if dialect == "sqlite":
         sql = sql.replace("%s", "?")
@@ -147,8 +163,110 @@ def save_observation(record: dict):
     conn.close()
 
 
+def save_wis2_observations(records):
+    """Mirror saved WIS2 SYNOP records into the dashboard observation table."""
+    if not records:
+        return 0
+    init_db()
+    conn, dialect = get_connection()
+    placeholder = "%s" if dialect == "postgres" else "?"
+    now_iso = datetime.now(timezone.utc).isoformat()
+    saved = 0
+    try:
+        with conn:
+            cursor = conn.cursor()
+            for record in records:
+                cursor.execute(
+                    f"""SELECT source FROM kmd_synop_obs
+                        WHERE wmo_station_id = {placeholder}
+                          AND observation_time_utc = {placeholder}""",
+                    (record[0], record[2]),
+                )
+                persisted = cursor.fetchone()
+                if persisted is None or persisted[0] not in {"WIS2 BUFR", "WIS2 FM-12"}:
+                    continue
+                observed_at = datetime.fromisoformat(record[2])
+                if observed_at.utcoffset() is None:
+                    raise ValueError("WIS2 observation timestamps must include a timezone")
+                observed_at = observed_at.astimezone(timezone.utc)
+                cursor.execute(
+                    f"""INSERT INTO kmd_meteogram_obs (
+                        obs_date, obs_hour_utc, icao_code, temp_dry_c, dewpoint_c,
+                        wind_dir_deg, wind_speed_kt, pressure_hpa, cloud_oktas,
+                        present_wx_code, updated_at, source
+                    ) VALUES ({','.join([placeholder] * 12)})
+                    ON CONFLICT (obs_date, obs_hour_utc, icao_code) DO UPDATE SET
+                        temp_dry_c = EXCLUDED.temp_dry_c,
+                        dewpoint_c = EXCLUDED.dewpoint_c,
+                        wind_dir_deg = EXCLUDED.wind_dir_deg,
+                        wind_speed_kt = EXCLUDED.wind_speed_kt,
+                        pressure_hpa = EXCLUDED.pressure_hpa,
+                        cloud_oktas = EXCLUDED.cloud_oktas,
+                        present_wx_code = EXCLUDED.present_wx_code,
+                        updated_at = EXCLUDED.updated_at,
+                        source = EXCLUDED.source
+                    WHERE kmd_meteogram_obs.source <> 'Form 737'
+                      AND (
+                        kmd_meteogram_obs.temp_dry_c IS DISTINCT FROM EXCLUDED.temp_dry_c
+                        OR kmd_meteogram_obs.dewpoint_c IS DISTINCT FROM EXCLUDED.dewpoint_c
+                        OR kmd_meteogram_obs.wind_dir_deg IS DISTINCT FROM EXCLUDED.wind_dir_deg
+                        OR kmd_meteogram_obs.wind_speed_kt IS DISTINCT FROM EXCLUDED.wind_speed_kt
+                        OR kmd_meteogram_obs.pressure_hpa IS DISTINCT FROM EXCLUDED.pressure_hpa
+                        OR kmd_meteogram_obs.cloud_oktas IS DISTINCT FROM EXCLUDED.cloud_oktas
+                        OR kmd_meteogram_obs.present_wx_code IS DISTINCT FROM EXCLUDED.present_wx_code
+                        OR kmd_meteogram_obs.source IS DISTINCT FROM EXCLUDED.source
+                      )""",
+                    (
+                        observed_at.date().isoformat(),
+                        observed_at.strftime("%H%M"),
+                        record[1],
+                        record[3],
+                        record[4],
+                        record[5],
+                        record[6],
+                        record[7],
+                        None,
+                        record[10] or "",
+                        now_iso,
+                        record[13],
+                    ),
+                )
+                saved += cursor.rowcount
+        return saved
+    finally:
+        conn.close()
+
+
+def sync_wis2_observations(obs_date: str):
+    """Backfill saved WIS2 SYNOP reports for a day into the dashboard observation table."""
+    start = datetime.fromisoformat(obs_date).date()
+    end = start + timedelta(days=1)
+    conn, dialect = get_connection()
+    placeholder = "%s" if dialect == "postgres" else "?"
+    try:
+        if not _table_exists(conn, dialect, "kmd_synop_obs"):
+            return 0
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT wmo_station_id, icao_code, observation_time_utc, temperature_c,
+                       dewpoint_c, wind_direction_deg, wind_speed_kt, pressure_hpa,
+                       sea_level_pressure_hpa, cloud_amount, present_weather,
+                       precipitation_mm, raw_synop, source
+                FROM kmd_synop_obs
+                WHERE observation_time_utc >= {placeholder}
+                  AND observation_time_utc < {placeholder}
+                  AND source IN ({placeholder}, {placeholder})""",
+            (start.isoformat(), end.isoformat(), "WIS2 BUFR", "WIS2 FM-12"),
+        )
+        records = cursor.fetchall()
+    finally:
+        conn.close()
+    return save_wis2_observations(records)
+
+
 def fetch_date_observations(obs_date: str) -> pd.DataFrame:
     """Loads all saved observations for a given synoptic date (YYYY-MM-DD)."""
+    sync_wis2_observations(obs_date)
     init_db()
     conn, dialect = get_connection()
     placeholder = "%s" if dialect == "postgres" else "?"

@@ -24,6 +24,7 @@ from metos.ingestion.storage import (
     WIS2_WATCHDOG_TABLE_SQL,
     fetch_wis2_save_status,
     get_connection,
+    save_wis2_observations,
 )
 from metos.ingestion.synop_decoder import SynopDecoder
 
@@ -242,9 +243,10 @@ def save_records(records, *, record_detections=False):
                         WHERE id = 1 AND state = 'stale'""",
                     (saved_at,),
                 )
-            return saved
     finally:
         conn.close()
+    save_wis2_observations(records)
+    return saved
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

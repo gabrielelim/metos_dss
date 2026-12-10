@@ -183,6 +183,8 @@ class Wis2SynopTests(unittest.TestCase):
                  patch.object(wis2_synop.time, "monotonic", side_effect=[0, 0, 0, 301]), \
                  patch.object(wis2_synop, "download", return_value=bulletin), \
                  patch.object(wis2_synop, "get_connection",
+                              side_effect=lambda: (sqlite3.connect(path), "sqlite")), \
+                 patch.object(storage, "get_connection",
                               side_effect=lambda: (sqlite3.connect(path), "sqlite")):
                 wis2_synop.run(
                     "broker", wis2_synop.DEFAULT_CACHE_HOST, "client",
@@ -245,19 +247,42 @@ class Wis2SynopTests(unittest.TestCase):
         records = wis2_synop.decode_bufr(bufr_fixture(False))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
             with patch.object(wis2_synop, "get_connection",
-                              side_effect=lambda: (sqlite3.connect(path), "sqlite")):
+                              side_effect=connect), \
+                 patch.object(storage, "get_connection", side_effect=connect):
                 wis2_synop.save_records(records)
                 replacement = list(records[0])
                 replacement[3] = 25.0
                 wis2_synop.save_records([tuple(replacement)])
+                observations = storage.fetch_date_observations("2026-12-06")
             with sqlite3.connect(path) as conn:
                 rows = conn.execute(
                     "SELECT wmo_station_id, temperature_c, source FROM kmd_synop_obs "
                     "ORDER BY wmo_station_id"
                 ).fetchall()
+            self.assertEqual(
+                observations[["icao_code", "temp_dry_c", "source"]].values.tolist(),
+                [["HKNA", 25.0, "WIS2 BUFR"], ["HKNC", records[1][3], "WIS2 BUFR"]],
+            )
             self.assertEqual(rows, [("63740", 25, "WIS2 BUFR"),
                                     ("63741", records[1][3], "WIS2 BUFR")])
+
+    def test_wis2_projection_does_not_replace_form737_observation(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
+            with patch.object(wis2_synop, "get_connection", side_effect=connect), \
+                 patch.object(storage, "get_connection", side_effect=connect):
+                storage.save_observation({
+                    "obs_date": "2026-12-06", "obs_hour_utc": "1200", "icao_code": "HKNA",
+                    "temp_dry_c": 30, "present_wx_code": "RA",
+                })
+                wis2_synop.save_records([records[0]])
+                observation = storage.fetch_date_observations("2026-12-06")
+            row = observation.loc[observation["icao_code"] == "HKNA"].iloc[0]
+            self.assertEqual((row["temp_dry_c"], row["source"]), (30, "Form 737"))
 
     def test_save_status_tracks_only_successful_database_writes(self):
         records = wis2_synop.decode_bufr(bufr_fixture(False))

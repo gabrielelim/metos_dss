@@ -18,9 +18,13 @@ from metos.dashboard.app import (
 )
 from metos.dashboard.observations import prepare_observations
 from metos.ingestion.storage import (
+    SYNOP_TABLE_SQL,
+    fetch_date_observations,
     fetch_metar_observations,
     fetch_synop_observations,
+    init_db,
     parse_raw_metar,
+    save_observation,
 )
 
 
@@ -121,6 +125,43 @@ class DashboardSourceTests(unittest.TestCase):
             self.assertTrue(fetch_metar_observations("2026-12-05", "HKNA").empty)
             self.assertTrue(fetch_synop_observations("2026-12-05", "HKNA", "63740").empty)
 
+    def test_existing_observation_table_gets_source_column(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute("""
+                CREATE TABLE kmd_meteogram_obs (
+                    obs_date TEXT NOT NULL, obs_hour_utc TEXT NOT NULL,
+                    icao_code TEXT NOT NULL, temp_dry_c REAL, dewpoint_c REAL,
+                    wind_dir_deg INTEGER, wind_speed_kt REAL, pressure_hpa REAL,
+                    cloud_oktas INTEGER, present_wx_code TEXT, updated_at TEXT,
+                    PRIMARY KEY (obs_date, obs_hour_utc, icao_code)
+                )
+            """)
+        with patch("metos.ingestion.storage.get_connection", side_effect=self.connect):
+            init_db()
+            save_observation({
+                "obs_date": "2026-12-05", "obs_hour_utc": "1200",
+                "icao_code": "HKNA", "temp_dry_c": 24,
+            })
+            observations = fetch_date_observations("2026-12-05")
+        self.assertEqual(observations.iloc[0]["source"], "Form 737")
+
+    def test_fetching_observation_table_backfills_saved_wis2_reports(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute(SYNOP_TABLE_SQL)
+            conn.execute(
+                """INSERT INTO kmd_synop_obs (
+                    wmo_station_id, icao_code, observation_time_utc,
+                    temperature_c, pressure_hpa, source
+                ) VALUES (?, ?, ?, ?, ?, ?)""",
+                ("63740", "HKNA", "2026-12-05T12:00:00+00:00", 24, 900, "WIS2 BUFR"),
+            )
+        with patch("metos.ingestion.storage.get_connection", side_effect=self.connect):
+            observations = fetch_date_observations("2026-12-05")
+        self.assertEqual(
+            observations[["icao_code", "temp_dry_c", "source"]].values.tolist(),
+            [["HKNA", 24.0, "WIS2 BUFR"]],
+        )
+
     def test_pasted_metar_inches_of_mercury_convert_to_hpa(self):
         record = parse_raw_metar("HKNA 051230Z 09008KT 24/14 A2992", "2026-12-05")
         self.assertAlmostEqual(record["pressure_hpa"], 1013.207, places=2)
@@ -135,6 +176,28 @@ class DashboardSourceTests(unittest.TestCase):
         self.assertCountEqual(result["display_source"].tolist(), [
             "WIS2 SYNOP", "WIS2 SYNOP", "Technologist SYNOP", "Imported SYNOP",
         ])
+
+    def test_projected_wis2_rows_are_labeled_and_not_duplicated(self):
+        imported = pd.DataFrame([{
+            "icao_code": "HKNA", "wmo_station_id": "63740",
+            "observation_time_utc": "2026-12-05T12:00:00+00:00",
+            "temperature_c": 24, "pressure_hpa": 900, "source": "WIS2 BUFR",
+        }])
+        manual = pd.DataFrame([
+            {
+                "icao_code": "HKNA", "obs_date": "2026-12-05", "obs_hour_utc": "1200",
+                "temp_dry_c": 24, "pressure_hpa": 900, "cloud_oktas": None,
+                "source": "WIS2 BUFR",
+            },
+            {
+                "icao_code": "HKNA", "obs_date": "2026-12-05", "obs_hour_utc": "1300",
+                "temp_dry_c": 25, "pressure_hpa": 1013, "cloud_oktas": None,
+                "source": "Form 737",
+            },
+        ])
+        result = prepare_observations("SYNOP", imported, manual, [])
+        self.assertEqual(result["display_source"].tolist(), ["WIS2 SYNOP", "Form 737"])
+        self.assertEqual(result.iloc[0]["pressure_kind"], "Station pressure")
 
     def test_wis2_status_distinguishes_saved_pending_and_database_error(self):
         with patch("metos.dashboard.app.fetch_wis2_save_status", return_value=None):
