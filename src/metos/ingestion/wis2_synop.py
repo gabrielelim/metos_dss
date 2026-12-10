@@ -32,6 +32,7 @@ LOG = logging.getLogger(__name__)
 TOPIC = "cache/a/wis2/+/data/core/weather/surface-based-observations/synop/#"
 MAX_FILE_BYTES = 10 * 1024 * 1024
 DEFAULT_CACHE_HOST = "wis2globalcache.s3.amazonaws.com"
+DEFAULT_BROKER = "wis2cache.globaldata.nws.noaa.gov"
 STATIONS = {
     f"63{station['wmo'].zfill(3)}": station["icao"]
     for station in FORM_737_STATIONS
@@ -473,7 +474,7 @@ def run(broker, cache_host, client_id, duration_seconds=None, *, watchdog=False)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--broker", default="wis2cache.globaldata.nws.noaa.gov")
+    parser.add_argument("--broker", default=DEFAULT_BROKER)
     parser.add_argument("--cache-host", default=DEFAULT_CACHE_HOST)
     parser.add_argument("--client-id", default="metos-wis2-synop")
     parser.add_argument("--duration-seconds", type=int, help="Stop after this many seconds")

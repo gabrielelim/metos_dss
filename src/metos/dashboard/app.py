@@ -2,7 +2,8 @@ import json
 import os
 import re
 import sqlite3
-import urllib.request
+import threading
+import uuid
 from datetime import UTC, datetime, timedelta, timezone
 
 import dash
@@ -56,6 +57,7 @@ from metos.ingestion.hydromet_observations import (
 from metos.ingestion.hydromet_observations import (
     save_observation as save_hydromet_observation,
 )
+from metos.ingestion import wis2_synop
 from metos.ingestion.observation_time import infer_observation_time_utc
 from metos.ingestion.stations import DEFAULT_STATION_ICAO, FORM_737_STATIONS
 from metos.ingestion.storage import (
@@ -65,6 +67,7 @@ from metos.ingestion.storage import (
     fetch_synop_observations,
     fetch_wis2_detections,
     fetch_wis2_save_status,
+    fetch_wis2_watchdog,
     get_connection,
     parse_raw_metar,
     refresh_wis2_watchdog,
@@ -102,36 +105,76 @@ BASIN_RATING_CURVES = {
     "Yala": {"a": 18.4, "b": 1.68, "h0": 0.30, "watch_m": 2.6, "warn_m": 3.4, "crit_m": 4.2},
 }
 
+WIS2_LISTEN_DURATION_SECONDS = 300
+WIS2_WATCHDOG_INTERVAL_SECONDS = 60
+_wis2_listener_lock = threading.Lock()
+_wis2_listener_thread = None
+_wis2_watchdog_lock = threading.Lock()
+_wis2_watchdog_thread = None
 
-def dispatch_wis2_import():
-    """Request a WIS2 listener run through GitHub Actions."""
-    token = os.environ.get("WIS2_GITHUB_TOKEN")
-    if not token:
-        raise RuntimeError("WIS2_GITHUB_TOKEN is not configured.")
-    repository = os.environ.get("WIS2_GITHUB_REPOSITORY", "gabrielelim/metos_dss")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
-        raise ValueError("WIS2_GITHUB_REPOSITORY must be in owner/repository format.")
 
-    url = (
-        f"https://api.github.com/repos/{repository}"
-        "/actions/workflows/import-wis2-synop.yml/dispatches"
-    )
-    request = urllib.request.Request(
-        url,
-        data=json.dumps({"ref": "main"}).encode("utf-8"),
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "User-Agent": "MetOS-Dashboard",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=10) as response:
-        if response.status != 204:
-            raise RuntimeError(f"GitHub returned unexpected status {response.status}.")
+def _run_wis2_listener(client_id):
+    try:
+        wis2_synop.run(
+            wis2_synop.DEFAULT_BROKER,
+            wis2_synop.DEFAULT_CACHE_HOST,
+            client_id,
+            duration_seconds=WIS2_LISTEN_DURATION_SECONDS,
+            watchdog=True,
+        )
+    except Exception:
+        app.logger.exception("WIS2 dashboard listener stopped unexpectedly")
 
+
+def start_wis2_listener():
+    """Start one background WIS2 listener run in this dashboard process."""
+    global _wis2_listener_thread
+    with _wis2_listener_lock:
+        if _wis2_listener_thread is not None and _wis2_listener_thread.is_alive():
+            return False
+        _wis2_listener_thread = threading.Thread(
+            target=_run_wis2_listener,
+            args=(f"metos-dash-{uuid.uuid4().hex[:8]}",),
+            name="metos-wis2-listener",
+            daemon=True,
+        )
+        _wis2_listener_thread.start()
+        return True
+
+
+def _check_wis2_watchdog():
+    status = refresh_wis2_watchdog()
+    if (
+        status is None
+        or status[0] in {"stale", "failed"}
+        or (status[0] == "finished" and wis2_synop.save_status_is_stale(5))
+    ):
+        start_wis2_listener()
+
+
+def _run_wis2_watchdog():
+    wait = threading.Event()
+    while True:
+        try:
+            _check_wis2_watchdog()
+        except (sqlite3.Error, psycopg2.Error, OSError, RuntimeError, TypeError, ValueError):
+            app.logger.exception("WIS2 background watchdog check failed")
+        wait.wait(WIS2_WATCHDOG_INTERVAL_SECONDS)
+
+
+def start_wis2_watchdog():
+    """Start one asynchronous WIS2 watchdog in this dashboard process."""
+    global _wis2_watchdog_thread
+    with _wis2_watchdog_lock:
+        if _wis2_watchdog_thread is not None and _wis2_watchdog_thread.is_alive():
+            return False
+        _wis2_watchdog_thread = threading.Thread(
+            target=_run_wis2_watchdog,
+            name="metos-wis2-watchdog",
+            daemon=True,
+        )
+        _wis2_watchdog_thread.start()
+        return True
 
 
 def compute_rating_discharge(basin_name: str, level_m: float | None) -> float | None:
@@ -216,17 +259,15 @@ def request_wis2_import(clicks, sync_count):
     ):
         return "Sign in as a technologist or hydrologist to request a WIS2 import.", dash.no_update
     try:
-        dispatch_wis2_import()
-    except (OSError, RuntimeError, ValueError):
-        app.logger.exception("Failed to request a WIS2 import")
+        started = start_wis2_listener()
+    except (OSError, RuntimeError):
+        app.logger.exception("Failed to start a WIS2 listener")
         return (
-            "Could not start the WIS2 import. Check the server's GitHub Actions configuration.",
+            "Could not start the WIS2 listener. Check the dashboard server logs and configuration.",
             dash.no_update,
         )
-    message = (
-        "WIS2 import requested. The listener runs for up to five minutes; observations "
-        "are saved as received and appear on the dashboard automatically within 60 seconds."
-    )
+    message = "WIS2 listener started." if started else "A WIS2 listener is already running."
+    message += " New observations are saved as received and appear automatically within 60 seconds."
     return (
         message,
         (sync_count or 0) + 1,
@@ -239,21 +280,34 @@ def request_wis2_import(clicks, sync_count):
 )
 def update_wis2_watchdog(_interval):
     try:
-        status = refresh_wis2_watchdog()
+        start_wis2_watchdog()
+        status = fetch_wis2_watchdog()
     except (sqlite3.Error, psycopg2.Error, OSError):
         app.logger.exception("Failed to load WIS2 watchdog status")
         return html.Span("WIS2 watchdog unavailable: database error.", style={"color": "#b91c1c"})
+    except RuntimeError:
+        app.logger.exception("Failed to start WIS2 background watchdog")
+        return html.Span("WIS2 watchdog could not start.", style={"color": "#b91c1c"})
     except (TypeError, ValueError):
         app.logger.exception("Invalid WIS2 watchdog timestamp")
         return html.Span("WIS2 watchdog: invalid listener timestamp.", style={"color": "#b91c1c"})
+
     if status is None:
-        return html.Span("WIS2 watchdog: no listener status recorded yet.",
-                         style={"color": THEME["text_muted"]})
+        return html.Span(
+            "WIS2 watchdog: starting listener automatically in the background.",
+            style={"color": THEME["text_muted"]},
+        )
+
     state, updated_at = status
     if state == "stale":
         message = (
             "WIS2 watchdog: no observation saved in 5 minutes; "
-            f"the listener will retry. Last listener activity was at {updated_at}."
+            f"the background watchdog is retrying. Last listener activity was at {updated_at}."
+        )
+    elif state == "failed":
+        message = (
+            f"WIS2 watchdog: listener failed at {updated_at}; "
+            "the background watchdog will retry."
         )
     else:
         message = f"WIS2 watchdog: last listener state {state} at {updated_at}."
