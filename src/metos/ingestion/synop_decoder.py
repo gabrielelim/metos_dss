@@ -9,7 +9,7 @@ from pymetdecoder import DecodeError, DecodeWarning
 from pymetdecoder.synop import SYNOP
 
 from metos.ingestion.observation_time import infer_observation_time_utc
-from metos.ingestion.stations import FORM_737_STATIONS
+from metos.ingestion.stations import DASHBOARD_STATIONS
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ class DecodedSynop:
 class SynopDecoder:
     """Validate the report identity and decode supported FM-12 measurements."""
 
-    def __init__(self, stations=FORM_737_STATIONS):
+    def __init__(self, stations=DASHBOARD_STATIONS):
         self.stations = {f"63{station['wmo'].zfill(3)}": station["icao"] for station in stations}
 
     def decode(

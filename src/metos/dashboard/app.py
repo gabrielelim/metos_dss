@@ -1343,7 +1343,7 @@ def handle_data_entry(
         if not lines:
             return dash.no_update, "Paste at least one METAR report."
         records = []
-        valid_stations = {station["icao"] for station in FORM_737_STATIONS}
+        valid_stations = {station_identifier(station) for station in DASHBOARD_STATIONS}
         for line in lines:
             time_match = re.search(r"\b(\d{2})(\d{2})(\d{2})Z\b", line.upper())
             tokens = line.upper().split()
