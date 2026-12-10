@@ -24,6 +24,7 @@ from metos.ingestion.storage import (
     WIS2_WATCHDOG_TABLE_SQL,
     fetch_wis2_save_status,
     get_connection,
+    save_wis2_observations,
 )
 from metos.ingestion.synop_decoder import SynopDecoder
 
@@ -223,6 +224,7 @@ def save_records(records, *, record_detections=False):
             saved = cursor.rowcount
             if saved:
                 cursor.execute(WIS2_SAVE_STATUS_TABLE_SQL)
+                saved_at = datetime.now(timezone.utc).isoformat()
                 cursor.execute(
                     f"""
                     INSERT INTO wis2_save_status (id, saved_at_utc, observation_count)
@@ -232,11 +234,19 @@ def save_records(records, *, record_detections=False):
                         observation_count=EXCLUDED.observation_count
                     WHERE wis2_save_status.saved_at_utc <= EXCLUDED.saved_at_utc
                     """,
-                    (datetime.now(timezone.utc).isoformat(), saved),
+                    (saved_at, saved),
                 )
-            return saved
+                cursor.execute(WIS2_WATCHDOG_TABLE_SQL)
+                cursor.execute(
+                    f"""UPDATE wis2_watchdog
+                        SET state = 'listening', updated_at_utc = {placeholder}
+                        WHERE id = 1 AND state = 'stale'""",
+                    (saved_at,),
+                )
     finally:
         conn.close()
+    save_wis2_observations(records)
+    return saved
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
