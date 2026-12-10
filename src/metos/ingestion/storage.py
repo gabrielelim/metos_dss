@@ -60,6 +60,14 @@ CREATE TABLE IF NOT EXISTS wis2_watchdog (
     last_detection_id INTEGER NOT NULL DEFAULT 0
 );
 """
+WIS2_STATION_STATUS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS wis2_station_status (
+    wmo_station_id TEXT PRIMARY KEY,
+    icao_code TEXT,
+    observation_time_utc TEXT NOT NULL,
+    saved_at_utc TEXT NOT NULL
+);
+"""
 WIS2_DETECTIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS wis2_detections (
     id INTEGER PRIMARY KEY,
@@ -393,6 +401,22 @@ def fetch_wis2_save_status():
         cursor = conn.cursor()
         cursor.execute("SELECT saved_at_utc, observation_count FROM wis2_save_status WHERE id = 1")
         return cursor.fetchone()
+    finally:
+        conn.close()
+
+
+def fetch_wis2_station_status():
+    """Return (WMO id, ICAO, observation time, database save time) per observed station."""
+    conn, dialect = get_connection()
+    try:
+        if not _table_exists(conn, dialect, "wis2_station_status"):
+            return []
+        cursor = conn.cursor()
+        cursor.execute(
+            """SELECT wmo_station_id, icao_code, observation_time_utc, saved_at_utc
+               FROM wis2_station_status ORDER BY wmo_station_id"""
+        )
+        return cursor.fetchall()
     finally:
         conn.close()
 

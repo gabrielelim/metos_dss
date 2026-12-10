@@ -66,8 +66,7 @@ from metos.ingestion.storage import (
     fetch_metar_observations,
     fetch_synop_observations,
     fetch_wis2_detections,
-    fetch_wis2_save_status,
-    fetch_wis2_watchdog,
+    fetch_wis2_station_status,
     get_connection,
     parse_raw_metar,
     refresh_wis2_watchdog,
@@ -247,15 +246,18 @@ def update_auth_modal_heading(mode):
     Input("observation-refresh", "n_intervals"),
 )
 def update_wis2_save_status(_interval):
+    """List each observed station once its report is saved; hide errors and empty states."""
     try:
-        status = fetch_wis2_save_status()
+        rows = fetch_wis2_station_status()
     except (sqlite3.Error, psycopg2.Error, OSError):
-        app.logger.exception("Failed to load WIS2 save status")
-        return html.Span("WIS2 save status unavailable: database error.", style={"color": "#b91c1c"})
-    if status is None:
-        return html.Span("WIS2: no database save recorded yet.", style={"color": THEME["text_muted"]})
-    saved_at, count = status
-    return f"WIS2: saved {count} observation(s) to the database at {saved_at}."
+        app.logger.exception("Failed to load WIS2 station status")
+        return ""
+    return [
+        html.Div(
+            f"WIS2 {icao or wmo}: observed {observed} UTC; saved to the database at {saved_at}."
+        )
+        for wmo, icao, observed, saved_at in rows
+    ]
 
 
 @app.callback(
@@ -277,10 +279,7 @@ def request_wis2_import(clicks, sync_count):
         started = start_wis2_listener()
     except (OSError, RuntimeError):
         app.logger.exception("Failed to start a WIS2 listener")
-        return (
-            "Could not start the WIS2 listener. Check the dashboard server logs and configuration.",
-            dash.no_update,
-        )
+        return "", dash.no_update
     message = "WIS2 listener started." if started else "A WIS2 listener is already running."
     message += " New observations are saved as received and appear automatically within 60 seconds."
     return (
@@ -294,40 +293,12 @@ def request_wis2_import(clicks, sync_count):
     Input("observation-refresh", "n_intervals"),
 )
 def update_wis2_watchdog(_interval):
+    """Keep the background watchdog running; its failures are logged, not displayed."""
     try:
         start_wis2_watchdog()
-        status = fetch_wis2_watchdog()
-    except (sqlite3.Error, psycopg2.Error, OSError):
-        app.logger.exception("Failed to load WIS2 watchdog status")
-        return html.Span("WIS2 watchdog unavailable: database error.", style={"color": "#b91c1c"})
     except RuntimeError:
         app.logger.exception("Failed to start WIS2 background watchdog")
-        return html.Span("WIS2 watchdog could not start.", style={"color": "#b91c1c"})
-    except (TypeError, ValueError):
-        app.logger.exception("Invalid WIS2 watchdog timestamp")
-        return html.Span("WIS2 watchdog: invalid listener timestamp.", style={"color": "#b91c1c"})
-
-    if status is None:
-        return html.Span(
-            "WIS2 watchdog: starting listener automatically in the background.",
-            style={"color": THEME["text_muted"]},
-        )
-
-    state, updated_at = status
-    if state == "stale":
-        message = (
-            "WIS2 watchdog: no observation saved in 5 minutes; "
-            f"the background watchdog is retrying. Last listener activity was at {updated_at}."
-        )
-    elif state == "failed":
-        message = (
-            f"WIS2 watchdog: listener failed at {updated_at}; "
-            "the background watchdog will retry."
-        )
-    else:
-        message = f"WIS2 watchdog: last listener state {state} at {updated_at}."
-    color = "#b91c1c" if state in {"stale", "failed"} else THEME["teal"]
-    return html.Span(message, style={"color": color})
+    return ""
 
 
 @app.callback(

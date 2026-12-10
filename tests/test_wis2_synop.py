@@ -306,6 +306,27 @@ class Wis2SynopTests(unittest.TestCase):
                 self.assertEqual(wis2_synop.save_records([records[1]]), 1)
                 self.assertEqual(storage.fetch_wis2_save_status()[1], 1)
 
+    def test_station_status_records_only_stations_saved_by_wis2(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
+            with patch.object(wis2_synop, "get_connection", side_effect=connect), \
+                 patch.object(storage, "get_connection", side_effect=connect):
+                self.assertEqual(storage.fetch_wis2_station_status(), [])
+                wis2_synop.save_records([records[0]])
+                (first,) = storage.fetch_wis2_station_status()
+                with sqlite3.connect(path) as conn:
+                    conn.execute(
+                        "UPDATE kmd_synop_obs SET source = 'Technologist SYNOP' WHERE wmo_station_id = ?",
+                        (records[0][0],),
+                    )
+                wis2_synop.save_records([records[0], records[1]])
+                rows = storage.fetch_wis2_station_status()
+            self.assertEqual(rows[0], first)
+            self.assertEqual([row[0] for row in rows], [records[0][0], records[1][0]])
+            self.assertTrue(rows[1][3].endswith("+00:00"))
+
     def test_status_failure_rolls_back_observation(self):
         records = wis2_synop.decode_bufr(bufr_fixture(False))
         with tempfile.TemporaryDirectory() as tmp:
