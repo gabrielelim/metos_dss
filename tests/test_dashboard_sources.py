@@ -1,16 +1,25 @@
 import sqlite3
 import tempfile
 import unittest
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
+import dash
 import pandas as pd
 
 from import_kenya_metar_synop import import_metar
-from metos.dashboard.app import update_wis2_save_status
+from metos.dashboard.app import (
+    update_wis2_detection_alert,
+    update_wis2_save_status,
+    update_wis2_watchdog,
+)
 from metos.dashboard.observations import prepare_observations
-from metos.ingestion.storage import fetch_metar_observations, fetch_synop_observations, parse_raw_metar
+from metos.ingestion.storage import (
+    fetch_metar_observations,
+    fetch_synop_observations,
+    parse_raw_metar,
+)
 
 
 class DashboardSourceTests(unittest.TestCase):
@@ -90,6 +99,62 @@ class DashboardSourceTests(unittest.TestCase):
             )
         with patch("metos.dashboard.app.fetch_wis2_save_status", side_effect=sqlite3.OperationalError):
             self.assertIn("unavailable", update_wis2_save_status(2).children)
+
+    @patch("metos.dashboard.app.datetime")
+    @patch("metos.dashboard.app.fetch_wis2_watchdog")
+    def test_watchdog_reports_stale_failed_and_missing_states(self, fetch, clock):
+        clock.now.return_value = datetime(2026, 12, 10, 11, 0, tzinfo=UTC)
+        clock.fromisoformat.side_effect = datetime.fromisoformat
+        fetch.return_value = None
+        self.assertIn("no listener status", update_wis2_watchdog(0).children)
+        fetch.return_value = ("finished", "2026-12-10T10:00:00+00:00")
+        self.assertIn("stale", update_wis2_watchdog(0).children)
+        fetch.return_value = ("failed", "2026-12-10T10:59:00+00:00")
+        status = update_wis2_watchdog(0)
+        self.assertIn("failed", status.children)
+        self.assertEqual(status.style["color"], "#b91c1c")
+        fetch.return_value = ("listening", "invalid")
+        self.assertIn("invalid", update_wis2_watchdog(0).children)
+
+    @patch("metos.dashboard.app.fetch_wis2_detections")
+    @patch("metos.dashboard.app.ctx")
+    def test_alert_dismisses_only_what_the_viewer_saw(self, context, fetch):
+        rows = [
+            (1, "2026-12-10T11:00:00+00:00", "63741", "HKNC",
+             "2026-12-10T09:00:00+00:00", "WIS2 BUFR"),
+            (2, "2026-12-10T11:01:00+00:00", "63740", "HKNA",
+             "2026-12-10T09:00:00+00:00", "WIS2 FM-12"),
+        ]
+        fetch.side_effect = lambda dismissed: [row for row in rows if row[0] > dismissed]
+        context.triggered_id = "observation-refresh"
+        details, style, visible, _, disabled = update_wis2_detection_alert(0, 0, 0, 0)
+        self.assertIn("HKNC", details[1].children[0].children)
+        self.assertEqual((visible, disabled), (2, False))
+        self.assertNotEqual(style.get("display"), "none")
+        rows.append((3, "2026-12-10T11:02:00+00:00", "63742", "HKNW",
+                     "2026-12-10T09:00:00+00:00", "WIS2 BUFR"))
+        context.triggered_id = "wis2-dismiss-alerts"
+        details, _, visible, dismissed, disabled = update_wis2_detection_alert(0, 1, 0, visible)
+        self.assertEqual((visible, dismissed, disabled), (3, 2, False))
+        self.assertIn("HKNW", details[1].children[0].children)
+        self.assertEqual(len(details[1].children), 1)
+
+    @patch("metos.dashboard.app.fetch_wis2_detections")
+    @patch("metos.dashboard.app.ctx")
+    def test_alert_stays_dismissed_per_viewer_and_surfaces_database_errors(self, context, fetch):
+        context.triggered_id = "observation-refresh"
+        fetch.return_value = []
+        _, style, _, _, disabled = update_wis2_detection_alert(0, 0, 7, 0)
+        fetch.assert_called_once_with(7)
+        self.assertEqual(style["display"], "none")
+        self.assertTrue(disabled)
+        fetch.side_effect = sqlite3.OperationalError("unavailable")
+        context.triggered_id = "wis2-dismiss-alerts"
+        details, style, _, dismissed, disabled = update_wis2_detection_alert(0, 1, 7, 8)
+        self.assertIn("unavailable", details)
+        self.assertNotEqual(style.get("display"), "none")
+        self.assertIs(dismissed, dash.no_update)
+        self.assertTrue(disabled)
 
 
 if __name__ == "__main__":

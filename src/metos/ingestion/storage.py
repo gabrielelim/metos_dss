@@ -52,6 +52,24 @@ CREATE TABLE IF NOT EXISTS wis2_save_status (
     observation_count INTEGER NOT NULL
 );
 """
+WIS2_WATCHDOG_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS wis2_watchdog (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state TEXT NOT NULL,
+    updated_at_utc TEXT NOT NULL,
+    last_detection_id INTEGER NOT NULL DEFAULT 0
+);
+"""
+WIS2_DETECTIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS wis2_detections (
+    id INTEGER PRIMARY KEY,
+    detected_at_utc TEXT NOT NULL,
+    wmo_station_id TEXT NOT NULL,
+    icao_code TEXT,
+    observation_time_utc TEXT NOT NULL,
+    source TEXT NOT NULL
+);
+"""
 
 def get_connection():
     """Connects to PostgreSQL (if DB_DSN is configured) or local SQLite fallback."""
@@ -257,6 +275,38 @@ def fetch_wis2_save_status():
         cursor = conn.cursor()
         cursor.execute("SELECT saved_at_utc, observation_count FROM wis2_save_status WHERE id = 1")
         return cursor.fetchone()
+    finally:
+        conn.close()
+
+
+def fetch_wis2_watchdog():
+    """Return the listener's last reported state and UTC timestamp."""
+    conn, dialect = get_connection()
+    try:
+        if not _table_exists(conn, dialect, "wis2_watchdog"):
+            return None
+        cursor = conn.cursor()
+        cursor.execute("SELECT state, updated_at_utc FROM wis2_watchdog WHERE id = 1")
+        return cursor.fetchone()
+    finally:
+        conn.close()
+
+
+def fetch_wis2_detections(after_id, limit=50):
+    """Return the next page of detections after a viewer's dismissed cursor."""
+    conn, dialect = get_connection()
+    try:
+        if not _table_exists(conn, dialect, "wis2_detections"):
+            return []
+        ph = "%s" if dialect == "postgres" else "?"
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT id, detected_at_utc, wmo_station_id, icao_code,
+                       observation_time_utc, source
+                FROM wis2_detections WHERE id > {ph} ORDER BY id LIMIT {ph}""",
+            (after_id, limit),
+        )
+        return cursor.fetchall()
     finally:
         conn.close()
 

@@ -153,13 +153,22 @@ class Wis2SynopTests(unittest.TestCase):
                  patch.object(wis2_synop, "download", return_value=bulletin), \
                  patch.object(wis2_synop, "get_connection",
                               side_effect=lambda: (sqlite3.connect(path), "sqlite")):
-                wis2_synop.run("broker", wis2_synop.DEFAULT_CACHE_HOST, "client", duration_seconds=300)
+                wis2_synop.run(
+                    "broker", wis2_synop.DEFAULT_CACHE_HOST, "client",
+                    duration_seconds=300, watchdog=True,
+                )
             client.ack.assert_called_once_with(1, 1)
             with sqlite3.connect(path) as conn:
                 rows = conn.execute(
                     "SELECT wmo_station_id, temperature_c, source FROM kmd_synop_obs ORDER BY wmo_station_id"
                 ).fetchall()
+                detected = conn.execute(
+                    "SELECT wmo_station_id FROM wis2_detections ORDER BY id"
+                ).fetchall()
+                status = conn.execute("SELECT state FROM wis2_watchdog").fetchone()
             self.assertEqual(rows, [("63740", 20.6, "WIS2 FM-12"), ("63741", 30, "Technologist SYNOP")])
+            self.assertEqual(detected, [("63741",), ("63740",)])
+            self.assertEqual(status, ("finished",))
 
     def test_dashboard_tanzania_station_is_imported(self):
         records = wis2_synop.decode_bufr(bufr_fixture(False, (791, 741, 351)))
@@ -258,6 +267,48 @@ class Wis2SynopTests(unittest.TestCase):
             with sqlite3.connect(path) as conn:
                 self.assertEqual(conn.execute("SELECT COUNT(*) FROM kmd_synop_obs").fetchone()[0], 0)
 
+    def test_watchdog_records_every_detection_even_if_technologist_report_is_preserved(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
+            with patch.object(wis2_synop, "get_connection", side_effect=connect), \
+                 patch.object(storage, "get_connection", side_effect=connect):
+                wis2_synop.update_watchdog("listening")
+                self.assertEqual(storage.fetch_wis2_watchdog()[0], "listening")
+                wis2_synop.save_records(records, record_detections=True)
+                with sqlite3.connect(path) as conn:
+                    conn.execute(
+                        "UPDATE kmd_synop_obs SET source = 'Technologist SYNOP' WHERE wmo_station_id = ?",
+                        (records[0][0],),
+                    )
+                self.assertEqual(wis2_synop.save_records([records[0]], record_detections=True), 0)
+                detections = storage.fetch_wis2_detections(0)
+                self.assertEqual([row[0] for row in detections], [1, 2, 3])
+                self.assertEqual([row[2] for row in detections], ["63740", "63741", "63740"])
+                self.assertEqual([row[0] for row in storage.fetch_wis2_detections(1, 1)], [2])
+            with sqlite3.connect(path) as conn:
+                self.assertEqual(conn.execute(
+                    "SELECT source FROM kmd_synop_obs WHERE wmo_station_id = '63740'"
+                ).fetchone()[0], "Technologist SYNOP")
+
+    def test_watchdog_detection_failure_rolls_back_batch(self):
+        records = wis2_synop.decode_bufr(bufr_fixture(False))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            with sqlite3.connect(path) as conn:
+                conn.execute(storage.WIS2_DETECTIONS_TABLE_SQL)
+                conn.execute("""
+                    CREATE TRIGGER reject_detection BEFORE INSERT ON wis2_detections
+                    BEGIN SELECT RAISE(ABORT, 'detection failed'); END
+                """)
+            with patch.object(wis2_synop, "get_connection",
+                              side_effect=lambda: (sqlite3.connect(path), "sqlite")):
+                with self.assertRaisesRegex(sqlite3.IntegrityError, "detection failed"):
+                    wis2_synop.save_records(records, record_detections=True)
+            with sqlite3.connect(path) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM wis2_detections").fetchone()[0], 0)
+
     def test_only_trusted_https_canonical_bufr_links_are_followed(self):
         def payload(url, content_type="application/bufr"):
             return json.dumps({"links": [{"rel": "canonical", "href": url, "type": content_type}]})
@@ -306,6 +357,28 @@ class Wis2SynopTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "subscription was not confirmed"):
                 wis2_synop.run("broker", "cache", "client", duration_seconds=300)
         client.disconnect.assert_called_once()
+
+    def test_watchdog_reports_subscription_and_completion_or_failure(self):
+        client = MagicMock()
+        client.loop.return_value = wis2_synop.mqtt.MQTT_ERR_SUCCESS
+
+        def loop(timeout):
+            client.on_subscribe(client, None, 1, [MagicMock(is_failure=False)], None)
+            return wis2_synop.mqtt.MQTT_ERR_SUCCESS
+
+        client.loop.side_effect = loop
+        with patch.object(wis2_synop.mqtt, "Client", return_value=client), \
+             patch.object(wis2_synop, "update_watchdog") as status, \
+             patch.object(wis2_synop.time, "monotonic", side_effect=[0, 0, 0, 301]):
+            wis2_synop.run("broker", "cache", "client", duration_seconds=300, watchdog=True)
+            self.assertEqual([call.args[0] for call in status.call_args_list],
+                             ["starting", "listening", "finished"])
+        client.connect.side_effect = OSError("unreachable")
+        with patch.object(wis2_synop.mqtt, "Client", return_value=client), \
+             patch.object(wis2_synop, "update_watchdog") as status:
+            with self.assertRaisesRegex(OSError, "unreachable"):
+                wis2_synop.run("broker", "cache", "client", duration_seconds=300, watchdog=True)
+            self.assertEqual([call.args[0] for call in status.call_args_list], ["starting", "failed"])
 
 
 if __name__ == "__main__":
