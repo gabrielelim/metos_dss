@@ -1,12 +1,14 @@
 import json
 import os
 import re
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import dash
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+import psycopg2
 from dash import Input, Output, State, ctx, dash_table, dcc, html
 from flask import has_request_context
 from flask import session as server_session
@@ -43,6 +45,7 @@ from metos.ingestion.storage import (
     fetch_date_observations,
     fetch_metar_observations,
     fetch_synop_observations,
+    fetch_wis2_save_status,
     get_connection,
     parse_raw_metar,
     save_metar_observations,
@@ -1074,6 +1077,11 @@ app.layout = html.Div(
                         "boxSizing": "border-box",
                     },
                     children=[
+                        html.Div(
+                            id="wis2-save-status",
+                            role="status",
+                            style={"marginBottom": "12px", "color": THEME["teal"], "fontSize": "13px"},
+                        ),
                         html.Div(id="tech-form-container"),
                         html.Div(id="hydromet-workspace"),
                         html.Div(id="main-section-view"),
@@ -1198,6 +1206,16 @@ app.layout = html.Div(
                     },
                     children=[
                         html.Div(style={"width": "100%", "maxWidth": "410px"}, children=[
+                        html.Img(
+                            src=app.get_asset_url("metos_logo.png"),
+                            alt="MetOS logo",
+                            style={
+                                "width": "64px",
+                                "height": "64px",
+                                "objectFit": "contain",
+                                "marginBottom": "16px",
+                            },
+                        ),
                         html.Div(
                             style={
                                 "display": "flex",
@@ -1331,6 +1349,22 @@ app.layout = html.Div(
         ),
     ],
 )
+
+
+@app.callback(
+    Output("wis2-save-status", "children"),
+    Input("observation-refresh", "n_intervals"),
+)
+def update_wis2_save_status(_interval):
+    try:
+        status = fetch_wis2_save_status()
+    except (sqlite3.Error, psycopg2.Error, OSError):
+        app.logger.exception("Failed to load WIS2 save status")
+        return html.Span("WIS2 save status unavailable: database error.", style={"color": "#b91c1c"})
+    if status is None:
+        return html.Span("WIS2: no database save recorded yet.", style={"color": THEME["text_muted"]})
+    saved_at, count = status
+    return f"WIS2: saved {count} observation(s) to the database at {saved_at}."
 
 
 @app.callback(

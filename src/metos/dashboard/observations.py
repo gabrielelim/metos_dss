@@ -27,6 +27,9 @@ def prepare_observations(source, imported, manual, stations):
             )
         imported["display_source"] = "Imported SYNOP"
         if "source" in imported.columns:
+            imported.loc[imported["source"].isin(["WIS2 BUFR", "WIS2 FM-12"]), "display_source"] = (
+                "WIS2 SYNOP"
+            )
             imported.loc[imported["source"] == "Technologist SYNOP", "display_source"] = (
                 "Technologist SYNOP"
             )

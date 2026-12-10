@@ -45,6 +45,13 @@ CREATE TABLE IF NOT EXISTS kmd_synop_obs (
     PRIMARY KEY (wmo_station_id, observation_time_utc)
 );
 """
+WIS2_SAVE_STATUS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS wis2_save_status (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    saved_at_utc TEXT NOT NULL,
+    observation_count INTEGER NOT NULL
+);
+"""
 
 def get_connection():
     """Connects to PostgreSQL (if DB_DSN is configured) or local SQLite fallback."""
@@ -239,6 +246,19 @@ def _table_exists(conn, dialect, table):
         cursor.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
     row = cursor.fetchone()
     return bool(row and row[0])
+
+
+def fetch_wis2_save_status():
+    """Return the latest recorded WIS2 save, or None if none has been recorded."""
+    conn, dialect = get_connection()
+    try:
+        if not _table_exists(conn, dialect, "wis2_save_status"):
+            return None
+        cursor = conn.cursor()
+        cursor.execute("SELECT saved_at_utc, observation_count FROM wis2_save_status WHERE id = 1")
+        return cursor.fetchone()
+    finally:
+        conn.close()
 
 
 def fetch_synop_observations(
