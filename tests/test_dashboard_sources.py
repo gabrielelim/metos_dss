@@ -11,6 +11,7 @@ import pandas as pd
 from import_kenya_metar_synop import import_metar
 from metos.dashboard.app import (
     _check_wis2_watchdog,
+    _synoptic_check_slot,
     request_wis2_import,
     start_wis2_listener,
     start_wis2_watchdog,
@@ -224,6 +225,29 @@ class DashboardSourceTests(unittest.TestCase):
         ), patch("metos.dashboard.app.wis2_synop.save_status_is_stale", return_value=False), \
              patch("metos.dashboard.app.start_wis2_listener") as start:
             _check_wis2_watchdog()
+            start.assert_not_called()
+
+    def test_background_watchdog_starts_listener_at_listed_synoptic_hours_utc(self):
+        for hour in (0, 3, 6, 9, 12, 15, 18):
+            now = datetime(2026, 12, 10, hour, 0, 30, tzinfo=UTC)
+            self.assertEqual(
+                _synoptic_check_slot(now, None),
+                now.replace(minute=0, second=0, microsecond=0),
+            )
+        self.assertIsNone(
+            _synoptic_check_slot(datetime(2026, 12, 10, 21, 0, tzinfo=UTC), None)
+        )
+
+        now = datetime(2026, 12, 10, 12, 0, 30, tzinfo=UTC)
+        last_check = now.replace(minute=59, hour=11, second=30)
+        with patch(
+            "metos.dashboard.app.refresh_wis2_watchdog",
+            return_value=("listening", "2026-12-10T11:59:00+00:00"),
+        ), patch("metos.dashboard.app.start_wis2_listener") as start:
+            _check_wis2_watchdog(now, last_check)
+            start.assert_called_once_with()
+            start.reset_mock()
+            _check_wis2_watchdog(now.replace(second=45), now)
             start.assert_not_called()
 
     def test_watchdog_reports_stale_failed_and_missing_states(self):

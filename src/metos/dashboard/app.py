@@ -107,6 +107,7 @@ BASIN_RATING_CURVES = {
 
 WIS2_LISTEN_DURATION_SECONDS = 300
 WIS2_WATCHDOG_INTERVAL_SECONDS = 60
+WIS2_SYNOPTIC_CHECK_HOURS_UTC = frozenset({0, 3, 6, 9, 12, 15, 18})
 _wis2_listener_lock = threading.Lock()
 _wis2_listener_thread = None
 _wis2_watchdog_lock = threading.Lock()
@@ -142,21 +143,35 @@ def start_wis2_listener():
         return True
 
 
-def _check_wis2_watchdog():
+def _synoptic_check_slot(now, last_check):
+    slot = now.replace(minute=0, second=0, microsecond=0)
+    if slot.hour not in WIS2_SYNOPTIC_CHECK_HOURS_UTC:
+        return None
+    if last_check is None:
+        return slot if now - slot < timedelta(minutes=1) else None
+    return slot if last_check < slot <= now else None
+
+
+def _check_wis2_watchdog(now=None, last_check=None):
+    now = now or datetime.now(UTC)
+    scheduled_slot = _synoptic_check_slot(now, last_check)
     status = refresh_wis2_watchdog()
     if (
-        status is None
+        scheduled_slot is not None
+        or status is None
         or status[0] in {"stale", "failed"}
         or (status[0] == "finished" and wis2_synop.save_status_is_stale(5))
     ):
         start_wis2_listener()
+    return now
 
 
 def _run_wis2_watchdog():
     wait = threading.Event()
+    last_check = None
     while True:
         try:
-            _check_wis2_watchdog()
+            last_check = _check_wis2_watchdog(datetime.now(UTC), last_check)
         except (sqlite3.Error, psycopg2.Error, OSError, RuntimeError, TypeError, ValueError):
             app.logger.exception("WIS2 background watchdog check failed")
         wait.wait(WIS2_WATCHDOG_INTERVAL_SECONDS)
