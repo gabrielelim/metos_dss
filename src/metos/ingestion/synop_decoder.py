@@ -3,11 +3,12 @@
 import re
 import warnings
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date
 
 from pymetdecoder import DecodeError, DecodeWarning
 from pymetdecoder.synop import SYNOP
 
+from metos.ingestion.observation_time import infer_observation_time_utc
 from metos.ingestion.stations import FORM_737_STATIONS
 
 
@@ -61,10 +62,9 @@ class SynopDecoder:
         if station not in self.stations:
             raise ValueError(f"Station {station} is not in the dashboard station list.")
         try:
-            day = date.fromisoformat(selected_date)
-            if day.day != int(groups[1][:2]):
-                raise ValueError("SYNOP day must match the selected UTC date.")
-            observed = datetime(day.year, day.month, day.day, int(groups[1][2:4]), tzinfo=timezone.utc)
+            report_day = int(groups[1][:2])
+            report_hour = int(groups[1][2:4])
+            observed = infer_observation_time_utc(selected_date, report_day, report_hour)
         except (TypeError, ValueError) as exc:
             raise ValueError(f"Invalid SYNOP date or time: {exc}") from exc
 

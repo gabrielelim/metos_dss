@@ -27,6 +27,10 @@ class SynopDecoderTests(unittest.TestCase):
         self.assertEqual((report.wind_direction_deg, report.wind_speed_kt), (90, 6))
         self.assertEqual((report.pressure_hpa, report.sea_level_pressure_hpa), (825.7, 1014.9))
 
+    def test_infers_synop_utc_day_from_report_using_selected_month_and_year(self):
+        report = SynopDecoder().decode(REPORT, "2026-12-10")
+        self.assertEqual(report.observation_time_utc, "2026-12-05T12:00:00+00:00")
+
     def test_wind_metres_per_second_is_converted_to_knots(self):
         report = SynopDecoder().decode(REPORT.replace("05124", "05121"), "2026-12-05")
         self.assertAlmostEqual(report.wind_speed_kt, 6 * 1.943844492)
@@ -49,9 +53,8 @@ class SynopDecoderTests(unittest.TestCase):
 
     def test_invalid_identity_date_and_multiple_reports_are_rejected(self):
         for raw, day in (
-            (REPORT, "2026-12-04"),
             (REPORT.replace("63741", "99999"), "2026-12-05"),
-            (REPORT.replace("05124", "05244"), "2026-12-05"),
+            (REPORT.replace("05124", "32244"), "2026-12-05"),
             (REPORT + " " + REPORT, "2026-12-05"),
             ("63741 05124 42580 50906 10206", "2026-12-05"),
             (REPORT.replace("10206", "15206"), "2026-12-05"),
