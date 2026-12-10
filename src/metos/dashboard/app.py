@@ -2,7 +2,7 @@ import json
 import os
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import dash
 import pandas as pd
@@ -62,7 +62,9 @@ from metos.ingestion.storage import (
     fetch_date_observations,
     fetch_metar_observations,
     fetch_synop_observations,
+    fetch_wis2_detections,
     fetch_wis2_save_status,
+    fetch_wis2_watchdog,
     get_connection,
     parse_raw_metar,
     save_metar_observations,
@@ -89,7 +91,7 @@ server = app.server
 server.secret_key = os.environ.get("METOS_SESSION_SECRET")
 server.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
 
-app.layout = build_layout(app)
+app.layout = lambda: build_layout(app)
 
 
 # Power-law rating curve parameters Q = a * (H - h0)^b for automatic discharge estimation
@@ -165,6 +167,88 @@ def update_wis2_save_status(_interval):
         return html.Span("WIS2: no database save recorded yet.", style={"color": THEME["text_muted"]})
     saved_at, count = status
     return f"WIS2: saved {count} observation(s) to the database at {saved_at}."
+
+
+@app.callback(
+    Output("wis2-watchdog-status", "children"),
+    Input("observation-refresh", "n_intervals"),
+)
+def update_wis2_watchdog(_interval):
+    try:
+        status = fetch_wis2_watchdog()
+    except (sqlite3.Error, psycopg2.Error, OSError):
+        app.logger.exception("Failed to load WIS2 watchdog status")
+        return html.Span("WIS2 watchdog unavailable: database error.", style={"color": "#b91c1c"})
+    if status is None:
+        return html.Span("WIS2 watchdog: no listener status recorded yet.",
+                         style={"color": THEME["text_muted"]})
+    state, updated_at = status
+    try:
+        updated = datetime.fromisoformat(updated_at)
+        if updated.utcoffset() is None:
+            raise ValueError("missing timezone")
+    except (TypeError, ValueError):
+        app.logger.error("Invalid WIS2 watchdog timestamp: %r", updated_at)
+        return html.Span("WIS2 watchdog: invalid listener timestamp.", style={"color": "#b91c1c"})
+    stale = datetime.now(UTC) - updated > timedelta(minutes=45)
+    if stale:
+        message = (
+            f"WIS2 watchdog: last state {state} at {updated_at} is stale; "
+            "workflow may be delayed or stopped."
+        )
+    else:
+        message = f"WIS2 watchdog: last listener state {state} at {updated_at}."
+    color = "#b91c1c" if stale or state == "failed" else THEME["teal"]
+    return html.Span(message, style={"color": color})
+
+
+@app.callback(
+    Output("wis2-detection-details", "children"),
+    Output("wis2-detection-alert", "style"),
+    Output("wis2-visible-detection", "data"),
+    Output("wis2-dismissed-detection", "data"),
+    Output("wis2-dismiss-alerts", "disabled"),
+    Input("observation-refresh", "n_intervals"),
+    Input("wis2-dismiss-alerts", "n_clicks"),
+    State("wis2-dismissed-detection", "data"),
+    State("wis2-visible-detection", "data"),
+)
+def update_wis2_detection_alert(_interval, _clicks, dismissed, visible):
+    dismissed = dismissed if isinstance(dismissed, int) and dismissed >= 0 else 0
+    visible = visible if isinstance(visible, int) and visible >= 0 else 0
+    new_dismissed = dash.no_update
+    if ctx.triggered_id == "wis2-dismiss-alerts":
+        dismissed = max(dismissed, visible)
+        new_dismissed = dismissed
+    try:
+        detections = fetch_wis2_detections(dismissed)
+    except (sqlite3.Error, psycopg2.Error, OSError):
+        app.logger.exception("Failed to load WIS2 detections")
+        return (
+            "WIS2 detection alerts unavailable: database error.",
+            {"backgroundColor": "#fee2e2", "padding": "12px", "marginBottom": "12px"},
+            0, dash.no_update, True,
+        )
+    if not detections:
+        return None, {"display": "none"}, 0, new_dismissed, True
+    details = [
+        html.Strong("WIS2 SYNOP detections"),
+        html.Ul([
+            html.Li(
+                f"{icao or wmo} (WMO {wmo}): observed {observed}; "
+                f"detected {detected} · {source}"
+            )
+            for _, detected, wmo, icao, observed, source in detections
+        ]),
+    ]
+    if len(detections) == 50:
+        details.append(html.Div("Showing up to 50 alerts; dismiss these to see any remaining alerts."))
+    return (
+        details,
+        {"backgroundColor": "#fef3c7", "border": "1px solid #d97706",
+         "padding": "12px", "marginBottom": "12px"},
+        detections[-1][0], new_dismissed, False,
+    )
 
 
 @app.callback(
@@ -1250,6 +1334,14 @@ def filter_station_dropdown(selected_region, selected_station):
 
 
 @app.callback(
+    Output("meteogram-window-control", "style"),
+    Input("active-nav-store", "data"),
+)
+def show_meteogram_window(active_nav):
+    return {"width": "140px"} if active_nav == "meteograms" else {"display": "none"}
+
+
+@app.callback(
     Output("main-section-view", "children"),
     Input("active-nav-store", "data"),
     Input("station-selector", "value"),
@@ -1258,9 +1350,11 @@ def filter_station_dropdown(selected_region, selected_station):
     Input("db-sync-trigger", "data"),
     Input("observation-source", "value"),
     Input("observation-refresh", "n_intervals"),
+    Input("meteogram-hours", "value"),
 )
 def render_main_section(
-    active_nav, icao, selected_region, selected_date, _sync, source="METAR", _refresh=0,
+    active_nav, icao, selected_region, selected_date, _sync, source="SYNOP", _refresh=0,
+    meteogram_hours=24,
 ):
     if active_nav in ("technologist", "hydromet"):
         return None
@@ -1272,20 +1366,50 @@ def render_main_section(
     if active_nav == "climate":
         return render_climate(station)
     all_stations = active_nav == "forecasters"
+    window = None
+    dates = [selected_date]
+    if active_nav == "meteograms":
+        now = datetime.now(UTC)
+        day_start = datetime.fromisoformat(selected_date).replace(tzinfo=UTC)
+        end = now if day_start.date() == now.date() else day_start + timedelta(days=1)
+        start = end - timedelta(hours=meteogram_hours)
+        window = (start, end)
+        dates = []
+        day = start.date()
+        last_day = (end - timedelta(microseconds=1)).date()
+        while day <= last_day:
+            dates.append(day.isoformat())
+            day += timedelta(days=1)
     if source == "METAR":
-        imported = fetch_metar_observations(selected_date, None if all_stations else icao)
+        imported = pd.concat(
+            [fetch_metar_observations(date, None if all_stations else icao) for date in dates],
+            ignore_index=True,
+        )
         manual = pd.DataFrame()
     else:
         wmo = f"63{station['wmo'].zfill(3)}"
-        imported = fetch_synop_observations(
-            selected_date, None if all_stations else icao, None if all_stations else wmo,
+        imported = pd.concat(
+            [
+                fetch_synop_observations(
+                    date, None if all_stations else icao, None if all_stations else wmo,
+                )
+                for date in dates
+            ],
+            ignore_index=True,
         )
-        manual = fetch_date_observations(selected_date)
+        manual = pd.concat(
+            [fetch_date_observations(date) for date in dates], ignore_index=True,
+        )
         if not all_stations and not manual.empty:
             manual = manual[manual["icao_code"] == icao]
     reports = prepare_observations(source, imported, manual, FORM_737_STATIONS)
+    if window and not reports.empty:
+        times = reports["observation_time_utc"]
+        reports = reports[(times >= window[0]) & (times < window[1])]
     if active_nav in ("meteograms", "aviation"):
-        return render_observations(station, selected_date, source, reports, active_nav == "aviation")
+        return render_observations(
+            station, selected_date, source, reports, active_nav == "aviation", window,
+        )
     if active_nav == "forecasters":
         return render_forecasters(station, selected_region, selected_date, source, reports)
     return render_climate(station)

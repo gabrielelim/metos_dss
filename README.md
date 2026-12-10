@@ -6,12 +6,17 @@ The prototype includes a hydrologist account: `hydro_user` / `Hydro@2026`.
 New users can sign up as technologists, hydrologists, or forecasters. Dagoretti
 Corner (HKNC / WMO 63741) is the default station.
 
-Select a UTC date, region, station, and observation source (METAR or SYNOP).
+Select a UTC date, region, station, and observation source (SYNOP by default,
+or METAR).
+The Meteograms period selector defaults to the last 24 hours and offers 6 to
+168 hours. For today's UTC date the window ends at the current time; for any
+other date it ends at midnight after the selected date. The chart, summary
+cards and table use the same window, including reports from preceding dates.
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
 and pressure at each report's actual UTC time. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
 station pressure and sea-level pressure are not labelled as QNH. The station
-meteogram shows observed daily extremes, paired temperature/dewpoint
+meteogram shows observed period extremes, paired temperature/dewpoint
 spread, peak wind and the latest available pressure with its type. Its 15 and
 20 kt wind lines are visual references, not station-specific operational limits.
 The Forecasters Desk uses the same source selector for its station matrix. The
@@ -217,6 +222,19 @@ Runs may be delayed or disabled after repository inactivity. Observations
 published while the subscriber is offline may be missed; delivery depends on
 the broker's QoS and session retention.
 
+The dashboard watchdog shows the scheduled listener's last reported state and
+warns if it has not updated for 45 minutes. This is not a continuous health
+check: failures before the listener starts, database outages, GitHub scheduling
+delays, or a terminated runner may leave the last state unchanged. A visible
+alert is recorded for each decoded SYNOP detection at a configured dashboard
+station, even if a technologist's report prevents an overwrite. Alerts remain
+until dismissed in that browser; dismissal does not affect other viewers.
+The dashboard shows up to 50 at a time, and the next batch appears after
+dismissal. Detections are retained in the database with no automatic cleanup,
+so operators should manage storage according to their retention policy. The
+watchdog records only detections processed after this feature is deployed; it
+cannot backfill missed or previously received notifications.
+
 Set the repository Actions secret `DB_DSN` to an externally reachable PostgreSQL
 connection string for the same database used by the app. For Render Postgres,
 use its **external** database URL with TLS, not the internal URL used by Render
@@ -233,8 +251,9 @@ python -m metos.ingestion.wis2_synop
 
 Set `DB_DSN` to the same PostgreSQL database used by the app, or run from the
 same working directory as the app to use its SQLite database. The database user
-must be able to create and update `kmd_synop_obs` and `wis2_save_status`; the
-dashboard database user needs read access to `wis2_save_status`. The host needs outbound TLS
+must be able to create and update `kmd_synop_obs`, `wis2_save_status`,
+`wis2_watchdog`, and `wis2_detections`; the dashboard database user needs
+read access to the latter three tables. The host needs outbound TLS
 access to the broker on port 8883 and the cache over HTTPS. Public broker
 credentials are used; no private wis2box is required.
 

@@ -17,7 +17,13 @@ import eccodes
 import paho.mqtt.client as mqtt
 
 from metos.ingestion.stations import FORM_737_STATIONS
-from metos.ingestion.storage import SYNOP_TABLE_SQL, WIS2_SAVE_STATUS_TABLE_SQL, get_connection
+from metos.ingestion.storage import (
+    SYNOP_TABLE_SQL,
+    WIS2_DETECTIONS_TABLE_SQL,
+    WIS2_SAVE_STATUS_TABLE_SQL,
+    WIS2_WATCHDOG_TABLE_SQL,
+    get_connection,
+)
 from metos.ingestion.synop_decoder import SynopDecoder
 
 LOG = logging.getLogger(__name__)
@@ -118,7 +124,26 @@ def decode_bufr(data):
     return records
 
 
-def save_records(records):
+def update_watchdog(state):
+    """Record the scheduled subscriber's last known state."""
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute(WIS2_WATCHDOG_TABLE_SQL)
+            cursor.execute(
+                f"""INSERT INTO wis2_watchdog (id, state, updated_at_utc)
+                    VALUES (1, {ph}, {ph})
+                    ON CONFLICT (id) DO UPDATE SET
+                        state = EXCLUDED.state, updated_at_utc = EXCLUDED.updated_at_utc""",
+                (state, datetime.now(timezone.utc).isoformat()),
+            )
+    finally:
+        conn.close()
+
+
+def save_records(records, *, record_detections=False):
     if not records:
         return 0
     conn, dialect = get_connection()
@@ -127,6 +152,32 @@ def save_records(records):
         placeholders = ",".join([placeholder] * 14)
         with conn:
             cursor = conn.cursor()
+            if record_detections:
+                detected_at = datetime.now(timezone.utc).isoformat()
+                cursor.execute(WIS2_WATCHDOG_TABLE_SQL)
+                cursor.execute(WIS2_DETECTIONS_TABLE_SQL)
+                cursor.execute(
+                    f"""INSERT INTO wis2_watchdog (id, state, updated_at_utc)
+                        VALUES (1, 'unknown', {placeholder}) ON CONFLICT (id) DO NOTHING""",
+                    (detected_at,),
+                )
+                # The singleton row serializes ID allocation until the transaction commits.
+                cursor.execute(
+                    f"""UPDATE wis2_watchdog SET last_detection_id = last_detection_id + {placeholder}
+                        WHERE id = 1 RETURNING last_detection_id""",
+                    (len(records),),
+                )
+                last_id = cursor.fetchone()[0]
+                cursor.executemany(
+                    f"""INSERT INTO wis2_detections
+                        (id, detected_at_utc, wmo_station_id, icao_code, observation_time_utc, source)
+                        VALUES ({','.join([placeholder] * 6)})""",
+                    [
+                        (last_id - len(records) + index + 1, detected_at,
+                         record[0], record[1], record[2], record[-1])
+                        for index, record in enumerate(records)
+                    ],
+                )
             cursor.execute(SYNOP_TABLE_SQL)
             cursor.executemany(
                 f"""
@@ -310,7 +361,7 @@ def decode_notification_data(kind, data, timestamp):
         return []
 
 
-def run(broker, cache_host, client_id, duration_seconds=None):
+def run(broker, cache_host, client_id, duration_seconds=None, *, watchdog=False):
     if duration_seconds is not None and duration_seconds <= 0:
         raise ValueError("Listen duration must be positive")
     client = mqtt.Client(
@@ -335,6 +386,8 @@ def run(broker, cache_host, client_id, duration_seconds=None):
             raise RuntimeError(f"WIS2 subscription rejected: {reason_code_list}")
         subscribed = True
         LOG.info("Subscribed to %s", TOPIC)
+        if watchdog:
+            update_watchdog("listening")
 
     def on_message(client, userdata, message):
         try:
@@ -348,7 +401,7 @@ def run(broker, cache_host, client_id, duration_seconds=None):
                 if url:
                     data = download(url)
                 records = decode_notification_data(kind, data, timestamp)
-                saved = save_records(records)
+                saved = save_records(records, record_detections=True) if watchdog else save_records(records)
                 if records:
                     LOG.info("Received %d station observations; saved %d (existing technologist reports are preserved)",
                              len(records), saved)
@@ -363,14 +416,18 @@ def run(broker, cache_host, client_id, duration_seconds=None):
     client.on_connect = on_connect
     client.on_subscribe = on_subscribe
     client.on_message = on_message
-    if duration_seconds is None:
-        client.connect_async(broker, 8883, keepalive=60)
-        client.loop_forever(retry_first_connection=True)
-        return
-
-    client.connect(broker, 8883, keepalive=60)
-    deadline = time.monotonic() + duration_seconds
+    if watchdog:
+        update_watchdog("starting")
     try:
+        if duration_seconds is None:
+            client.connect_async(broker, 8883, keepalive=60)
+            client.loop_forever(retry_first_connection=True)
+            if watchdog:
+                update_watchdog("finished")
+            return
+
+        client.connect(broker, 8883, keepalive=60)
+        deadline = time.monotonic() + duration_seconds
         while time.monotonic() < deadline:
             result = client.loop(timeout=min(1, max(0, deadline - time.monotonic())))
             if result != mqtt.MQTT_ERR_SUCCESS:
@@ -378,6 +435,12 @@ def run(broker, cache_host, client_id, duration_seconds=None):
         if not subscribed:
             raise RuntimeError("WIS2 subscription was not confirmed")
         LOG.info("Finished listening for WIS2 notifications")
+        if watchdog:
+            update_watchdog("finished")
+    except Exception:
+        if watchdog:
+            update_watchdog("failed")
+        raise
     finally:
         client.disconnect()
 
@@ -388,9 +451,10 @@ def main():
     parser.add_argument("--cache-host", default=DEFAULT_CACHE_HOST)
     parser.add_argument("--client-id", default="metos-wis2-synop")
     parser.add_argument("--duration-seconds", type=int, help="Stop after this many seconds")
+    parser.add_argument("--watchdog", action="store_true", help="Record listener status and detections")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    run(args.broker, args.cache_host, args.client_id, args.duration_seconds)
+    run(args.broker, args.cache_host, args.client_id, args.duration_seconds, watchdog=args.watchdog)
 
 
 if __name__ == "__main__":

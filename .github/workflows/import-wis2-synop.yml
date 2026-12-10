@@ -43,4 +43,4 @@ jobs:
           python -c "from metos.ingestion.storage import get_connection; conn, _ = get_connection(); conn.close()"
           python -m metos.ingestion.wis2_synop \
             --client-id "metos-wis2-${GITHUB_REPOSITORY_ID}" \
-            --duration-seconds 300
+            --duration-seconds 300 --watchdog

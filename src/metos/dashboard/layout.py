@@ -320,6 +320,8 @@ def build_layout(app):
             dcc.Store(id="active-nav-store", data="meteograms"),
             dcc.Store(id="tech-session-store", storage_type="session"),
             dcc.Store(id="db-sync-trigger", data=0),
+            dcc.Store(id="wis2-dismissed-detection", storage_type="local", data=0),
+            dcc.Store(id="wis2-visible-detection", data=0),
             dcc.Interval(id="observation-refresh", interval=60_000, n_intervals=0),
             html.Div(
                 style={
@@ -449,6 +451,29 @@ def build_layout(app):
                                         clearable=False,
                                     ),
                                     html.Div(
+                                        id="meteogram-window-control",
+                                        style={"width": "140px"},
+                                        children=[
+                                            html.Label(
+                                                "Meteogram period",
+                                                style={
+                                                    "fontSize": "11px",
+                                                    "color": THEME["text_muted"],
+                                                },
+                                            ),
+                                            dcc.Dropdown(
+                                                id="meteogram-hours",
+                                                options=[
+                                                    {"label": f"Last {hours} hours", "value": hours}
+                                                    for hours in (6, 12, 24, 48, 72, 168)
+                                                ],
+                                                value=24,
+                                                clearable=False,
+                                                searchable=False,
+                                            ),
+                                        ],
+                                    ),
+                                    html.Div(
                                         style={"width": "140px"},
                                         children=[
                                             html.Label(
@@ -464,7 +489,7 @@ def build_layout(app):
                                                     {"label": "METAR", "value": "METAR"},
                                                     {"label": "SYNOP", "value": "SYNOP"},
                                                 ],
-                                                value="METAR",
+                                                value="SYNOP",
                                                 clearable=False,
                                                 searchable=False,
                                             ),
@@ -535,6 +560,24 @@ def build_layout(app):
                             "boxSizing": "border-box",
                         },
                         children=[
+                            html.Div(
+                                id="wis2-watchdog-status",
+                                role="status",
+                                style={"marginBottom": "8px", "fontSize": "13px"},
+                            ),
+                            html.Div(
+                                id="wis2-detection-alert",
+                                role="alert",
+                                style={"display": "none"},
+                                children=[
+                                    html.Div(id="wis2-detection-details"),
+                                    html.Button(
+                                        "Dismiss displayed alerts",
+                                        id="wis2-dismiss-alerts",
+                                        n_clicks=0,
+                                    ),
+                                ],
+                            ),
                             html.Div(
                                 id="wis2-save-status",
                                 role="status",
