@@ -10,7 +10,12 @@ import yaml
 
 from metos.ingestion import wis2_synop
 from metos.ingestion.pywis_synop import ListenerConfig, StationListener
-from metos.ingestion.stations import FORM_737_STATIONS
+from metos.ingestion.stations import (
+    DASHBOARD_STATIONS,
+    FORM_737_STATIONS,
+    WIS2_SYNOPTIC_STATIONS,
+    station_wmo_id,
+)
 from test_wis2_synop import bufr_fixture
 
 
@@ -54,6 +59,33 @@ class PywisListenerTests(unittest.TestCase):
             sample = bufr_fixture(False, (int(station["wmo"]), 741, 351))
             decoded = wis2_synop.decode_bufr(sample)
             self.assertIn((wmo, station["icao"]), [(record[0], record[1]) for record in decoded])
+
+    def test_national_synoptic_stations_are_supported(self):
+        dashboard_wmo_ids = {station_wmo_id(station) for station in DASHBOARD_STATIONS}
+        dashboard_icao_by_wmo = {
+            station_wmo_id(station): station["icao"] for station in FORM_737_STATIONS
+        }
+        self.assertLessEqual(set(WIS2_SYNOPTIC_STATIONS), dashboard_wmo_ids)
+        for wmo, icao in WIS2_SYNOPTIC_STATIONS.items():
+            with self.subTest(wmo=wmo):
+                self.assertIn(wmo, wis2_synop.STATIONS)
+                self.assertEqual(wis2_synop.STATIONS[wmo], dashboard_icao_by_wmo.get(wmo, icao))
+                sample = bufr_fixture(False, (int(wmo[-3:]), 741, 351))
+                decoded = wis2_synop.decode_bufr(sample)
+                self.assertIn(
+                    (wmo, wis2_synop.STATIONS[wmo]),
+                    [(record[0], record[1]) for record in decoded],
+                )
+
+    def test_wigos_aws_local_identifier_resolves_to_wmo_reference(self):
+        values = {
+            "wigosIdentifierSeries": 0,
+            "wigosIssuerOfIdentifier": 404,
+            "wigosIssueNumber": 300,
+            "wigosLocalIdentifierCharacter": "392181085AS63660",
+        }
+        with patch.object(wis2_synop, "_value", side_effect=lambda _handle, key: values.get(key)):
+            self.assertEqual(wis2_synop._station_id(object()), "63660")
 
     @patch("metos.ingestion.wis2_synop.download")
     def test_decode_saves_bufr_and_database_without_replacing_manual_entries(self, download):

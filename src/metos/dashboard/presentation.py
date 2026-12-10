@@ -1,6 +1,6 @@
 import pandas as pd
 
-from metos.ingestion.stations import FORM_737_STATIONS
+from metos.ingestion.stations import DASHBOARD_STATIONS, station_identifier
 
 HOURS_LIST = [f"{hour:02d}00" for hour in range(24)]
 
@@ -69,24 +69,25 @@ def load_matrix_from_db(reports):
     records = []
     for hour in HOURS_LIST:
         row_data = {"HOURS": hour}
-        for station in FORM_737_STATIONS:
-            row_data[station["icao"]] = "\n".join(lookup.get((hour, station["icao"]), [])) or "—"
+        for station in DASHBOARD_STATIONS:
+            identifier = station_identifier(station)
+            row_data[identifier] = "\n".join(lookup.get((hour, identifier), [])) or "—"
         records.append(row_data)
     return records
 
 
 def build_columns(selected_region: str):
     columns = [{"name": ["", "UTC", "HOUR"], "id": "HOURS"}]
-    for station in FORM_737_STATIONS:
+    for station in DASHBOARD_STATIONS:
         if selected_region == "ALL" or station["region"] == selected_region:
             columns.append(
                 {
                     "name": [
                         station["region"],
                         station["name"].upper(),
-                        f"{station['icao']} · {station['wmo']}",
+                        f"{station_identifier(station)} · {station['wmo']}",
                     ],
-                    "id": station["icao"],
+                    "id": station_identifier(station),
                 }
             )
     return columns

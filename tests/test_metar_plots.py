@@ -326,6 +326,11 @@ class ObservationDashboardTests(unittest.TestCase):
         options, selected = filter_station_dropdown("COASTAL", "HKNW")
         self.assertEqual(selected, options[0]["value"])
 
+    def test_national_synoptic_stations_are_selectable_by_wmo_id(self):
+        options, selected = filter_station_dropdown("NATIONAL SYNOPTIC", "63686")
+        self.assertIn({"label": "Eldoret (Kapsoya) (63686)", "value": "63686"}, options)
+        self.assertEqual(selected, "63686")
+
     def test_signup_and_dagoretti_are_the_login_defaults(self):
         layout = dashboard_app.layout
         if callable(layout):
