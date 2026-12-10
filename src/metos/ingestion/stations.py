@@ -1,5 +1,7 @@
 """Stations used by the Form 737 dashboard."""
 
+DEFAULT_STATION_ICAO = "HKNC"
+
 FORM_737_STATIONS = [
     {
         "region": "HIGHLANDS & NAIROBI",
@@ -68,7 +70,7 @@ FORM_737_STATIONS = [
         "region": "HIGHLANDS & NAIROBI",
         "icao": "HKNC",
         "wmo": "741",
-        "name": "Dagoretti",
+        "name": "Dagoretti Corner",
         "basin": "Athi Upper",
         "is_aero": False,
         "elev_ft": 5900,

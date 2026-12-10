@@ -39,7 +39,7 @@ from metos.ingestion.hydromet_observations import (
 from metos.ingestion.hydromet_observations import (
     save_observation as save_hydromet_observation,
 )
-from metos.ingestion.stations import FORM_737_STATIONS
+from metos.ingestion.stations import DEFAULT_STATION_ICAO, FORM_737_STATIONS
 from metos.ingestion.storage import (
     SynopRepository,
     fetch_date_observations,
@@ -265,7 +265,7 @@ def nav_button(label: str, icon: str, button_id: str, active: bool):
     )
 
 
-def build_technologist_entry_panel(session: dict, selected_station="HKNA"):
+def build_technologist_entry_panel(session: dict, selected_station=DEFAULT_STATION_ICAO):
     return html.Div(
         style={**CARD_STYLE, "marginBottom": "16px", "borderLeft": f"4px solid {THEME['teal']}"},
         children=[
@@ -909,6 +909,21 @@ app.layout = html.Div(
                                         "flex": "0 0 auto",
                                     },
                                 ),
+                                html.Img(
+                                    src=app.get_asset_url("gears_poster.jpeg"),
+                                    alt="Gears mark",
+                                    id="sidebar-gears-logo",
+                                    style={
+                                        "width": "36px",
+                                        "height": "36px",
+                                        "objectFit": "contain",
+                                        "backgroundColor": "white",
+                                        "borderRadius": "6px",
+                                        "padding": "2px",
+                                        "boxSizing": "border-box",
+                                        "flex": "0 0 auto",
+                                    },
+                                ),
                                 html.Div(
                                     [
                                         html.Div(
@@ -1046,7 +1061,7 @@ app.layout = html.Div(
                                                 }
                                                 for s in FORM_737_STATIONS
                                             ],
-                                            value="HKNA",
+                                            value=DEFAULT_STATION_ICAO,
                                             clearable=False,
                                         )
                                     ],
@@ -1122,6 +1137,20 @@ app.layout = html.Div(
                                 src=app.get_asset_url("metos_logo.png"),
                                 alt="MetOS logo",
                                 style={"width": "48px", "height": "48px", "objectFit": "contain"},
+                            ),
+                            html.Img(
+                                src=app.get_asset_url("gears_poster.jpeg"),
+                                alt="Gears mark",
+                                id="login-gears-logo",
+                                style={
+                                    "width": "48px",
+                                    "height": "48px",
+                                    "objectFit": "contain",
+                                    "backgroundColor": "white",
+                                    "borderRadius": "8px",
+                                    "padding": "3px",
+                                    "boxSizing": "border-box",
+                                },
                             ),
                             html.Div([
                                 html.Div(
@@ -1224,7 +1253,7 @@ app.layout = html.Div(
                             },
                             children=[
                                 html.H3(
-                                    "Sign in", id="auth-modal-title",
+                                    "Create your account", id="auth-modal-title",
                                     style={
                                         "fontFamily": "Georgia, serif",
                                         "fontSize": "32px",
@@ -1240,12 +1269,13 @@ app.layout = html.Div(
                             ],
                         ),
                         html.P(
-                            "Use your MetOS username and password.",
+                            "Join the MetOS operational workspace.",
+                            id="auth-modal-description",
                             style={"fontSize": "14px", "color": THEME["text_muted"]},
                         ),
                         dcc.Tabs(
                             id="auth-modal-tabs",
-                            value="signin",
+                            value="signup",
                             children=[
                                 dcc.Tab(
                                     label="Sign in",
@@ -1282,7 +1312,7 @@ app.layout = html.Div(
                                     ],
                                 ),
                                 dcc.Tab(
-                                    label="Create technologist account",
+                                    label="Sign up",
                                     value="signup",
                                     children=[
                                         dcc.Input(
@@ -1321,11 +1351,12 @@ app.layout = html.Div(
                                         dcc.Dropdown(
                                             id="modal-signup-role",
                                             options=[
-                                                {"label": "Technologist", "value": "technologist"}
+                                                {"label": "Technologist", "value": "technologist"},
+                                                {"label": "Hydrologist", "value": "hydrologist"},
+                                                {"label": "Forecaster", "value": "forecaster"},
                                             ],
                                             value="technologist",
                                             clearable=False,
-                                            disabled=True,
                                             style={"marginTop": "8px"},
                                         ),
                                         html.Button(
@@ -1349,6 +1380,17 @@ app.layout = html.Div(
         ),
     ],
 )
+
+
+@app.callback(
+    Output("auth-modal-title", "children"),
+    Output("auth-modal-description", "children"),
+    Input("auth-modal-tabs", "value"),
+)
+def update_auth_modal_heading(mode):
+    if mode == "signup":
+        return "Create your account", "Join the MetOS operational workspace."
+    return "Sign in", "Use your MetOS username and password."
 
 
 @app.callback(
@@ -1444,7 +1486,7 @@ def render_technologist_entry(session, active_nav, selected_station):
     if active_nav != "technologist":
         return None
     if session and session.get("role") == "technologist":
-        return build_technologist_entry_panel(session, selected_station or "HKNA")
+        return build_technologist_entry_panel(session, selected_station or DEFAULT_STATION_ICAO)
     return html.Div(
         style=CARD_STYLE,
         children=[html.H4("Technologist entry"), html.P("Sign in as a technologist to enter observations.")],
@@ -1456,26 +1498,77 @@ def basin_monitor_layout():
         dcc.Store(id="basin-refresh", data=0),
         html.Div([
             html.Div([
-                html.H3("Basin rainfall & river monitoring", style={"margin": "0 0 4px"}),
-                html.P("Select a catchment and UTC date to review areal rainfall, river stage, "
-                       "discharge, and Copilot products.",
-                       style={"margin": 0, "fontSize": "12px", "color": THEME["text_muted"]}),
-            ]),
+                html.Img(
+                    src=app.get_asset_url("gears_poster.jpeg"),
+                    alt="Gears mark",
+                    style={
+                        "width": "42px",
+                        "height": "42px",
+                        "objectFit": "contain",
+                        "backgroundColor": "white",
+                        "borderRadius": "8px",
+                        "padding": "3px",
+                        "boxSizing": "border-box",
+                    },
+                ),
+                html.Div([
+                    html.H3("HydroMet Watch", style={
+                        "margin": "0 0 4px", "fontFamily": "Georgia, serif",
+                    }),
+                    html.P(
+                        "Kenya river basins · gauge and SYNOP observations",
+                        style={"margin": 0, "fontSize": "12px", "color": "#a8c1c5"},
+                    ),
+                ]),
+            ], style={"display": "flex", "alignItems": "center", "gap": "12px"}),
             html.Div([
                 html.Label("Active basin", htmlFor="basin-selector",
-                           style={"fontSize": "12px", "fontWeight": "600"}),
+                           style={"fontSize": "12px", "fontWeight": "600", "color": "white"}),
                 dcc.Dropdown(id="basin-selector",
                              options=[{"label": x, "value": x} for x in ("Mara", "Tana", "Yala")],
                              value="Tana", clearable=False),
             ], style={"width": "230px", "maxWidth": "100%"}),
-        ], style={**CARD_STYLE, "display": "flex", "justifyContent": "space-between",
+        ], style={**CARD_STYLE, "backgroundColor": "#102a32", "color": "white",
+                  "border": "none", "display": "flex", "justifyContent": "space-between",
                   "alignItems": "center", "gap": "12px", "flexWrap": "wrap",
                   "marginTop": "16px"}),
-        html.Div(id="basin-kpis", style={"display": "flex", "gap": "14px", "flexWrap": "wrap",
-                                         "marginTop": "16px"}),
+        html.Div(id="basin-kpis", style={
+            "display": "grid",
+            "gridTemplateColumns": "repeat(auto-fit, minmax(205px, 1fr))",
+            "gap": "14px",
+            "marginTop": "16px",
+        }),
         html.Div([
             html.Div([
-                html.H4("Basin rainfall & gauge network", style={"margin": "0 0 6px"}),
+                html.Div([
+                    html.H4("24-hour areal rainfall", style={"margin": "0 0 4px"}),
+                    html.P(
+                        "Hourly gauge estimates and available IMERG totals · UTC",
+                        style={"margin": 0, "fontSize": "12px", "color": THEME["text_muted"]},
+                    ),
+                ], style={"marginBottom": "8px"}),
+                dcc.Graph(
+                    id="basin-hyetograph",
+                    config={"displayModeBar": False, "responsive": True},
+                ),
+            ], style={**CARD_STYLE, "flex": "1 1 540px", "minWidth": 0}),
+            html.Div([
+                html.H4("Active advisories", style={"margin": "0 0 12px"}),
+                html.Div(id="basin-advisories"),
+                html.P(
+                    "Rainfall thresholds are preliminary indicators; river stage is not assessed.",
+                    style={"fontSize": "11px", "color": THEME["text_muted"], "marginTop": "14px"},
+                ),
+            ], style={**CARD_STYLE, "flex": "1 1 280px", "minWidth": 0}),
+        ], style={
+            "display": "flex",
+            "flexWrap": "wrap",
+            "gap": "16px",
+            "marginTop": "16px",
+        }),
+        html.Div([
+            html.Div([
+                html.H4("Basin monitoring map", style={"margin": "0 0 6px"}),
                 html.P("Click any basin polygon or station marker on the map to filter.",
                        style={"margin": 0, "fontSize": "12px", "color": THEME["text_muted"]}),
                 dcc.Graph(id="basin-map"),
@@ -1554,7 +1647,6 @@ def basin_monitor_layout():
                 html.Div(id="basin-status", role="status",
                          style={"marginTop": "8px", "fontSize": "12px", "fontWeight": "600",
                                 "color": THEME["teal"]}),
-                dcc.Graph(id="basin-hyetograph"),
                 html.Details(children=[
                     html.Summary("NASA GPM IMERG Early · 3-hourly"),
                     html.P("Source: NASA GES DISC GPM_3IMERGHHE (V07). Sign in with an "
@@ -1635,6 +1727,68 @@ def basin_figures(basins, selected, day):
     return fig, chart
 
 
+def basin_rainfall_status(total, thresholds):
+    if total is None:
+        return "NO DATA"
+    if total >= thresholds[2]:
+        return "SEVERE"
+    if total >= thresholds[1]:
+        return "WARNING"
+    if total >= thresholds[0]:
+        return "WATCH"
+    return "NORMAL"
+
+
+def build_basin_advisories(basins):
+    colors = {"WATCH": "#d99b12", "WARNING": "#e2641a", "SEVERE": "#c8102e"}
+    rank = {"SEVERE": 0, "WARNING": 1, "WATCH": 2}
+    advisories = []
+    for basin in basins.values():
+        status = basin_rainfall_status(basin["total"], basin["thresholds"])
+        if status not in colors:
+            continue
+        threshold = basin["thresholds"][{"WATCH": 0, "WARNING": 1, "SEVERE": 2}[status]]
+        advisories.append((rank[status], basin, status, threshold))
+    advisories.sort(key=lambda item: (item[0], -item[1]["total"]))
+    if not advisories:
+        return html.Div(
+            "No active rainfall-threshold advisories for the selected UTC day.",
+            role="status",
+            style={"fontSize": "13px", "color": THEME["text_muted"], "padding": "12px 0"},
+        )
+    return html.Div([
+        html.Div([
+            html.Span(style={
+                "width": "10px",
+                "height": "10px",
+                "borderRadius": "50%",
+                "backgroundColor": colors[status],
+                "flex": "0 0 auto",
+                "marginTop": "4px",
+            }),
+            html.Div([
+                html.Div(
+                    f"{status.title()}: {basin['id']}",
+                    style={"fontWeight": "700", "fontSize": "13px"},
+                ),
+                html.Div(
+                    f"Areal rainfall {basin['total']:.1f} mm, at or above the "
+                    f"{status.lower()} threshold of {threshold:g} mm · "
+                    f"{basin['reporting']}/{len(basin['gauges'])} gauges reporting.",
+                    style={"fontSize": "11px", "color": THEME["text_muted"], "marginTop": "4px"},
+                ),
+            ]),
+        ], style={
+            "display": "flex",
+            "gap": "10px",
+            "alignItems": "flex-start",
+            "padding": "12px 0",
+            "borderBottom": f"1px solid {THEME['border']}",
+        })
+        for _, basin, status, threshold in advisories
+    ])
+
+
 @app.callback(
     Output("basin-selector", "value"), Input("basin-map", "clickData"),
     prevent_initial_call=True,
@@ -1667,7 +1821,8 @@ def choose_basin_gauges(basin, click, day):
 
 
 @app.callback(
-    Output("basin-kpis", "children"), Output("basin-map", "figure"),
+    Output("basin-kpis", "children"), Output("basin-advisories", "children"),
+    Output("basin-map", "figure"),
     Output("basin-hyetograph", "figure"),
     Input("basin-selector", "value"), Input("date-picker", "date"),
     Input("basin-refresh", "data"), Input("observation-refresh", "n_intervals"),
@@ -1675,13 +1830,11 @@ def choose_basin_gauges(basin, click, day):
 def update_basin_monitor(selected, day, _sync, _timer):
     basins = basin_snapshot(day)
     if selected not in basins:
-        return [], go.Figure(), go.Figure()
+        return [], build_basin_advisories(basins), go.Figure(), go.Figure()
     basin = basins[selected]
     total = basin["total"]
     thresholds = basin["thresholds"]
-    level = ("NO DATA" if total is None else "SEVERE" if total >= thresholds[2]
-             else "WARNING" if total >= thresholds[1] else "WATCH" if total >= thresholds[0]
-             else "NORMAL")
+    level = basin_rainfall_status(total, thresholds)
     partial = basin["complete"] < len(basin["gauges"]) or any(v is None for v in basin["hourly"])
     detail = "Incomplete gauge coverage / hours" if partial else "All gauges report 24 hours"
     if basin["peak"] is not None:
@@ -1713,7 +1866,7 @@ def update_basin_monitor(selected, day, _sync, _timer):
         build_kpi_card("Gauge coverage", f"{basin['reporting']}/{len(basin['gauges'])}",
                        f"{basin['complete']} gauges have all 24 hours", "#0f766e"),
     ]
-    return cards, *basin_figures(basins, selected, day)
+    return cards, build_basin_advisories(basins), *basin_figures(basins, selected, day)
 
 
 @app.callback(
@@ -1732,13 +1885,7 @@ def run_hydromet_copilot(_n_bul, _n_rank, _n_aud, selected, day, _refresh):
     b = basins[selected]
     total = b["total"]
     thresholds = b["thresholds"]
-    status = (
-        "NO DATA" if total is None
-        else "SEVERE" if total >= thresholds[2]
-        else "WARNING" if total >= thresholds[1]
-        else "WATCH" if total >= thresholds[0]
-        else "NORMAL"
-    )
+    status = basin_rainfall_status(total, thresholds)
     trig = ctx.triggered_id
 
     if trig == "cp-basin-rank":
@@ -1912,7 +2059,7 @@ def render_hydromet_workspace(active_nav, session):
         for source, station_id, name in stations
     ]
     return dcc.Tabs(value="basin", children=[
-        dcc.Tab(label="Basin rainfall", value="basin", children=[
+        dcc.Tab(label="Overview", value="basin", children=[
             basin_monitor_layout(),
         ]),
         dcc.Tab(label="Weather-code monitor", value="monitor", children=[
@@ -1964,8 +2111,11 @@ def render_hydromet_workspace(active_nav, session):
     Input("observation-refresh", "n_intervals"),
 )
 def update_hydromet_monitor(icao, selected_date, _sync, source, _refresh):
-    icao = icao or "HKNA"
-    station = next((item for item in FORM_737_STATIONS if item["icao"] == icao), FORM_737_STATIONS[5])
+    icao = icao or DEFAULT_STATION_ICAO
+    station = next(
+        (item for item in FORM_737_STATIONS if item["icao"] == icao),
+        next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO),
+    )
     if source == "METAR":
         imported = fetch_metar_observations(selected_date, icao)
         manual = pd.DataFrame()
@@ -2355,9 +2505,10 @@ def render_main_section(
 ):
     if active_nav in ("technologist", "hydromet"):
         return None
-    icao = icao or "HKNA"
+    icao = icao or DEFAULT_STATION_ICAO
     station = next(
-        (item for item in FORM_737_STATIONS if item["icao"] == icao), FORM_737_STATIONS[5]
+        (item for item in FORM_737_STATIONS if item["icao"] == icao),
+        next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO),
     )
     if active_nav == "climate":
         return render_climate(station)

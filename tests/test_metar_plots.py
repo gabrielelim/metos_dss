@@ -16,7 +16,25 @@ from metos.dashboard.app import (
     render_technologist_entry,
     switch_sidebar_nav,
 )
+from metos.dashboard.app import (
+    app as dashboard_app,
+)
+from metos.ingestion.stations import DEFAULT_STATION_ICAO
 from metos.ingestion.storage import METAR_TABLE_SQL
+
+
+def find_component(component, component_id):
+    if getattr(component, "id", None) == component_id:
+        return component
+    children = getattr(component, "children", None)
+    if isinstance(children, (list, tuple)):
+        for child in children:
+            match = find_component(child, component_id)
+            if match is not None:
+                return match
+    if children is not None:
+        return find_component(children, component_id)
+    return None
 
 
 class ObservationDashboardTests(unittest.TestCase):
@@ -171,6 +189,23 @@ class ObservationDashboardTests(unittest.TestCase):
     def test_region_change_updates_invalid_station_selection(self):
         options, selected = filter_station_dropdown("COASTAL", "HKNW")
         self.assertEqual(selected, options[0]["value"])
+
+    def test_signup_and_dagoretti_are_the_login_defaults(self):
+        layout = dashboard_app.layout
+        if callable(layout):
+            layout = layout()
+        self.assertEqual(find_component(layout, "auth-modal-tabs").value, "signup")
+        self.assertTrue(
+            find_component(layout, "login-gears-logo").src.endswith("gears_poster.jpeg")
+        )
+        role_options = find_component(layout, "modal-signup-role").options
+        self.assertEqual(
+            [option["value"] for option in role_options],
+            ["technologist", "hydrologist", "forecaster"],
+        )
+        self.assertEqual(find_component(layout, "station-selector").value, DEFAULT_STATION_ICAO)
+        station = next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO)
+        self.assertEqual(station["name"], "Dagoretti Corner")
 
     @patch("metos.dashboard.app.save_observation")
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="submit-obs-btn"))

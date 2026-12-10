@@ -115,7 +115,7 @@ def register_user(
     password: str | None,
     role: str | None,
 ) -> tuple[bool, str]:
-    """Register a technologist or read-only hydrologist account."""
+    """Register a technologist, hydrologist, or forecaster account."""
     normalized_username = (username or "").strip().lower()
     normalized_name = (full_name or "").strip()
     raw_password = password or ""
@@ -126,8 +126,8 @@ def register_user(
         return False, "Username must be 64 characters or fewer."
     if len(raw_password) < 12:
         return False, "Password must be at least 12 characters."
-    if role not in {"technologist"}:
-        return False, "Self-registration is limited to Technologist roles."
+    if role not in {"technologist", "hydrologist", "forecaster"}:
+        return False, "Choose a Technologist, Hydrologist, or Forecaster role."
 
     init_users_table()
     conn, dialect = get_connection()
