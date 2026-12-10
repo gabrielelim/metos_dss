@@ -211,7 +211,7 @@ def save_metar_observations(records, *, overwrite=True):
 class SynopRepository:
     """Persist reviewed SYNOP reports without replacing existing observations."""
 
-    def save(self, report):
+    def save(self, report, source="Technologist SYNOP"):
         conn, dialect = get_connection()
         ph = "%s" if dialect == "postgres" else "?"
         try:
@@ -231,7 +231,7 @@ class SynopRepository:
                     report.temperature_c, report.dewpoint_c, report.wind_direction_deg,
                     report.wind_speed_kt, report.pressure_hpa, report.sea_level_pressure_hpa,
                     report.cloud_amount, report.present_weather, report.raw_synop,
-                    "Technologist SYNOP",
+                    source,
                 ))
                 return cursor.rowcount == 1
         finally:

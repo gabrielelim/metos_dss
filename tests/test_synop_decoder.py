@@ -14,7 +14,6 @@ from metos.ingestion.storage import SYNOP_TABLE_SQL, SynopRepository
 from metos.ingestion.synop_decoder import SynopDecoder
 from metos.ingestion.wis2_synop import save_records
 
-
 REPORT = "AAXX 05124 63741 42580 50906 10206 20140 38257 40149 84201="
 
 

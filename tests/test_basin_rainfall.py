@@ -12,7 +12,8 @@ import numpy as np
 import xarray as xr
 
 from metos.dashboard.app import (
-    basin_figures, basin_writer, save_basin_entry, server, update_basin_monitor,
+    basin_figures, basin_monitor_layout, basin_writer, save_basin_entry, server,
+    update_basin_monitor,
 )
 from metos.ingestion.basin_rainfall import (
     ImergSyncError,
@@ -28,6 +29,20 @@ from metos.ingestion.hydromet import initialize
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def find_component(component, component_id):
+    if getattr(component, "id", None) == component_id:
+        return component
+    children = getattr(component, "children", None)
+    if isinstance(children, (list, tuple)):
+        for child in children:
+            match = find_component(child, component_id)
+            if match is not None:
+                return match
+    if children is not None:
+        return find_component(children, component_id)
+    return None
 
 
 class BasinRainfallTests(unittest.TestCase):
@@ -71,6 +86,12 @@ class BasinRainfallTests(unittest.TestCase):
         self.connection.start()
         self.addCleanup(self.connection.stop)
 
+    def test_hydromet_overview_has_chart_advisory_and_map_panels(self):
+        layout = basin_monitor_layout()
+        for component_id in ("basin-hyetograph", "basin-advisories", "basin-map"):
+            with self.subTest(component_id=component_id):
+                self.assertIsNotNone(find_component(layout, component_id))
+
     def test_weighted_hours_missing_zero_and_day_boundary(self):
         self.assertTrue(save_hourly("Tana", "csv", "a", "2026-01-01", "01:00", 4, "user"))
         self.assertTrue(save_hourly("Tana", "csv", "b", "2026-01-01", "01:00", 8, "user"))
@@ -112,22 +133,27 @@ class BasinRainfallTests(unittest.TestCase):
 
     def test_dashboard_cards_show_missing_sources_and_partial_rainfall(self):
         with patch("metos.dashboard.app.basin_snapshot", side_effect=snapshot):
-            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
+            cards, advisories, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
             self.assertEqual([card.children[0].children for card in cards], [
                 "Areal rainfall · UTC day", "IMERG rainfall · UTC day",
                 "Outlet stage", "Tana discharge · Q",
                 "Flood status", "Flood warning", "Gauge coverage",
             ])
+            self.assertIn("No active rainfall-threshold advisories", advisories.children)
             self.assertEqual([card.children[1].children for card in cards],
                              ["—", "—", "—", "—", "NO DATA", "—", "0/2"])
             save_hourly("Tana", "csv", "a", "2026-01-01", "01:00", 31, "user")
-            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 1, 0)
+            cards, advisories, _, _ = update_basin_monitor("Tana", "2026-01-01", 1, 0)
             self.assertEqual(cards[0].children[1].children, "31.0 mm")
             self.assertIn("peak gauge 31.0 mm", cards[0].children[2].children)
             self.assertEqual(cards[4].children[1].children, "WARNING")
             self.assertIn("incomplete rainfall", cards[4].children[2].children)
             self.assertIn("stage not assessed", cards[4].children[2].children)
             self.assertEqual(cards[6].children[1].children, "1/2")
+            self.assertEqual(
+                advisories.children[0].children[1].children[0].children,
+                "Warning: Tana",
+            )
 
     def test_tana_discharge_latest_day_duplicate_and_validation(self):
         self.assertTrue(save_tana_discharge("Tana", "Gauge A", "2026-01-01",
@@ -142,7 +168,7 @@ class BasinRainfallTests(unittest.TestCase):
         self.assertEqual(record, {"gauge": "Gauge B", "time": "2026-01-01T13:45:00+00:00",
                                   "value": 0.0, "source": "manual:hydro"})
         with patch("metos.dashboard.app.basin_snapshot", side_effect=snapshot):
-            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
+            cards, _, _, _ = update_basin_monitor("Tana", "2026-01-01", 0, 0)
             self.assertEqual(cards[3].children[1].children, "0.0 m³/s")
             self.assertIn("Gauge B · 13:45 UTC", cards[3].children[2].children)
             self.assertIn("outlet unverified", cards[3].children[2].children)
@@ -224,7 +250,7 @@ class BasinRainfallTests(unittest.TestCase):
         self.assertEqual(satellite[0]["rainfall"], 6)
         self.assertIsNone(satellite[2]["rainfall"])
         with patch("metos.dashboard.app.basin_snapshot", side_effect=snapshot):
-            cards, _, _ = update_basin_monitor("Tana", "2026-01-01", 1, 0)
+            cards, _, _, _ = update_basin_monitor("Tana", "2026-01-01", 1, 0)
             self.assertEqual(cards[1].children[1].children, "42.0 mm")
             self.assertEqual(cards[1].children[2].children, "7/8 three-hour periods · partial")
         self.assertEqual(len(basin_figures(

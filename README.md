@@ -3,6 +3,8 @@
 ## Dashboard observations
 
 The prototype includes a hydrologist account: `hydro_user` / `Hydro@2026`.
+New users can sign up as technologists, hydrologists, or forecasters. Dagoretti
+Corner (HKNC / WMO 63741) is the default station.
 
 Select a UTC date, region, station, and observation source (METAR or SYNOP).
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
@@ -168,9 +170,17 @@ replace a report already stored for the same station and time, and WIS2 does
 not replace saved technologist SYNOP reports. Existing Form 737 records are
 unaffected.
 
+To load the supplied Dagoretti Corner reports for 9–10 December 2026 into
+`kmd_synop_obs`, run `python -m metos.ingestion.seed_dagoretti_synop`. The
+command uses `DB_DSN` when configured, otherwise the local SQLite database. It
+is safe to rerun; reports already stored for the same station and UTC time are
+preserved.
+
 The decoder uses `pymetdecoder` by UK Research and Innovation, British Antarctic
 Survey, under the [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
-Authentication is currently a prototype and is not server-validated.
+Authentication uses database-backed accounts; self-registration is available
+for technologist, hydrologist, and forecaster roles. Set `METOS_SESSION_SECRET`
+to a persistent secret on shared deployments.
 Historical pasted METARs saved by older versions cannot be distinguished
 from Form 737 entries. The app's `DB_DSN` must point to the same PostgreSQL
 database as the importers. A missing import table or no reports for the selected

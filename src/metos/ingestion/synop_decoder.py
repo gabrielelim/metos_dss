@@ -37,7 +37,7 @@ class SynopDecoder:
         raw = (raw or "").strip().upper()
         if len(raw) > 5000:
             raise ValueError("SYNOP report is too long.")
-        raw = raw.removesuffix("=").strip()
+        raw = raw.rstrip("=").strip()
         groups = raw.split()
         if (len(groups) < 5 or groups[0] != "AAXX"
                 or not re.fullmatch(r"\d{4}[0134]", groups[1])
