@@ -1,20 +1,24 @@
 """Continuously import dashboard stations' WIS2 SYNOP observations."""
 
 import argparse
+import base64
+import binascii
 import json
 import logging
+import re
 import ssl
 import tempfile
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import eccodes
 import paho.mqtt.client as mqtt
 
 from metos.ingestion.stations import FORM_737_STATIONS
 from metos.ingestion.storage import SYNOP_TABLE_SQL, get_connection
+from metos.ingestion.synop_decoder import SynopDecoder
 
 LOG = logging.getLogger(__name__)
 TOPIC = "cache/a/wis2/+/data/core/weather/surface-based-observations/synop/#"
@@ -159,13 +163,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def notification_url(payload, cache_host):
+def notification_url(payload, cache_host, *, content_types=("application/bufr", "application/x-bufr")):
     message = json.loads(payload)
+    if not isinstance(message, dict) or not isinstance(message.get("links"), list):
+        raise ValueError("WIS2 notification links must be a list")
+    if any(not isinstance(link, dict) for link in message["links"]):
+        raise ValueError("WIS2 notification links must be objects")
     links = [link for link in message["links"] if link.get("rel") in ("canonical", "update")]
     if len(links) != 1:
         raise ValueError("WIS2 notification must contain one canonical or update link")
     link = links[0]
-    if link.get("type") not in ("application/bufr", "application/x-bufr"):
+    if link.get("type") not in content_types:
         return None
     url = link["href"]
     parsed = urllib.parse.urlsplit(url)
@@ -181,8 +189,111 @@ def download(url):
     with urllib.request.build_opener(_NoRedirect).open(request, timeout=30) as response:
         data = response.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
-        raise ValueError("WIS2 BUFR file exceeds size limit")
+        raise ValueError("WIS2 file exceeds size limit")
     return data
+
+
+def notification_source(payload, cache_host):
+    """Return the format, inline data or trusted URL, and notification time."""
+    message = json.loads(payload)
+    if not isinstance(message, dict):
+        raise TypeError("WIS2 notification must be an object")
+    properties = message.get("properties", {})
+    if not isinstance(properties, dict):
+        raise TypeError("WIS2 notification properties must be an object")
+    content = properties.get("content")
+    if content is not None and not isinstance(content, dict):
+        raise ValueError("WIS2 inline content must be an object")
+    if content and content.get("value") not in (None, ""):
+        if not isinstance(content["value"], str):
+            raise ValueError("WIS2 inline content must contain a string value")
+        value = content["value"]
+        if len(value) > 4 * ((MAX_FILE_BYTES + 2) // 3):
+            raise ValueError("WIS2 inline content exceeds size limit")
+        encoding = content.get("encoding", "base64")
+        if not isinstance(encoding, str):
+            raise ValueError("Invalid WIS2 inline content encoding")
+        if encoding.lower() == "base64":
+            try:
+                data = base64.b64decode(value, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ValueError("Invalid base64 WIS2 inline content") from exc
+        elif encoding.lower() in ("utf-8", "utf8"):
+            data = value.encode("utf-8")
+        else:
+            raise ValueError("Unsupported WIS2 inline content encoding")
+        if len(data) > MAX_FILE_BYTES:
+            raise ValueError("WIS2 inline content exceeds size limit")
+        if b"BUFR" in data[:1024]:
+            kind = "bufr"
+        elif re.search(rb"\bAAXX\s+\d{4}[0134]\b", data, re.IGNORECASE):
+            kind = "fm12"
+        else:
+            raise ValueError("Unsupported WIS2 inline content")
+        return kind, data, None, properties.get("datetime")
+
+    content_types = ("application/bufr", "application/x-bufr", "text/plain")
+    url = notification_url(payload, cache_host, content_types=content_types)
+    if url is None:
+        return None
+    link = next(link for link in message["links"] if link.get("rel") in ("canonical", "update"))
+    kind = "fm12" if link["type"] == "text/plain" else "bufr"
+    return kind, None, url, properties.get("datetime")
+
+
+def decode_fm12(data, timestamp):
+    """Decode land reports with the same or previous UTC day as their notification."""
+    if not isinstance(timestamp, str):
+        raise TypeError("FM-12 notification requires a UTC observation datetime")
+    try:
+        published = datetime.fromisoformat(timestamp)
+        if published.utcoffset() is None:
+            raise ValueError("datetime has no timezone")
+        reference = published.astimezone(timezone.utc).date()
+        text = data.decode("utf-8", errors="strict").upper()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Invalid FM-12 notification: {exc}") from exc
+
+    decoder = SynopDecoder()
+    records = []
+    header = None
+    for part in text.split("="):
+        match = re.search(r"\bAAXX\s+(\d{4}[0134])\b", part)
+        if match:
+            header = match.group(1)
+            part = part[match.end():]
+        if header is None:
+            continue
+        groups = part.split()
+        if not groups or groups[0] not in STATIONS:
+            continue
+        dates = (reference, reference - timedelta(days=1))
+        date = next((day for day in dates if day.day == int(header[:2])), None)
+        if date is None:
+            LOG.warning("Skipping FM-12 report for %s: report day differs from notification", groups[0])
+            continue
+        try:
+            report = decoder.decode(f"AAXX {header} {' '.join(groups)}", date.isoformat())
+        except ValueError as exc:
+            LOG.warning("Skipping invalid FM-12 report for %s: %s", groups[0], exc)
+            continue
+        records.append((
+            report.wmo_station_id, report.icao_code, report.observation_time_utc,
+            report.temperature_c, report.dewpoint_c, report.wind_direction_deg,
+            report.wind_speed_kt, report.pressure_hpa, report.sea_level_pressure_hpa,
+            report.cloud_amount, report.present_weather, None, report.raw_synop, "WIS2 FM-12",
+        ))
+    return records
+
+
+def decode_notification_data(kind, data, timestamp):
+    if kind == "bufr":
+        return decode_bufr(data)
+    try:
+        return decode_fm12(data, timestamp)
+    except (TypeError, ValueError) as exc:
+        LOG.warning("Ignoring invalid FM-12 bulletin: %s", exc)
+        return []
 
 
 def run(broker, cache_host, client_id, duration_seconds=None):
@@ -214,12 +325,15 @@ def run(broker, cache_host, client_id, duration_seconds=None):
     def on_message(client, userdata, message):
         try:
             try:
-                url = notification_url(message.payload, cache_host)
+                source = notification_source(message.payload, cache_host)
             except (ValueError, KeyError, TypeError) as exc:
                 LOG.warning("Ignoring invalid or untrusted WIS2 notification: %s", exc)
-                url = None
-            if url:
-                records = decode_bufr(download(url))
+                source = None
+            if source:
+                kind, data, url, timestamp = source
+                if url:
+                    data = download(url)
+                records = decode_notification_data(kind, data, timestamp)
                 saved = save_records(records)
                 if records:
                     LOG.info("Received %d station observations; saved %d (existing technologist reports are preserved)",
