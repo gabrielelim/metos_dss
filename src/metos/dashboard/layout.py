@@ -487,7 +487,7 @@ def build_layout(app):
                                                     {"label": "METAR", "value": "METAR"},
                                                     {"label": "SYNOP", "value": "SYNOP"},
                                                 ],
-                                                value="METAR",
+                                                value="SYNOP",
                                                 clearable=False,
                                                 searchable=False,
                                             ),

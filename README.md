@@ -6,7 +6,8 @@ The prototype includes a hydrologist account: `hydro_user` / `Hydro@2026`.
 New users can sign up as technologists, hydrologists, or forecasters. Dagoretti
 Corner (HKNC / WMO 63741) is the default station.
 
-Select a UTC date, region, station, and observation source (METAR or SYNOP).
+Select a UTC date, region, station, and observation source (SYNOP by default,
+or METAR).
 The Meteograms period selector defaults to the last 24 hours and offers 6 to
 168 hours. For today's UTC date the window ends at the current time; for any
 other date it ends at midnight after the selected date. The chart, summary

@@ -75,7 +75,7 @@ class ObservationDashboardTests(unittest.TestCase):
             [record for record in records if record["observation_time_utc"].startswith(date)]
         )
 
-        component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-10", 0)
+        component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-10", 0, "METAR")
         self.assertEqual([call.args[0] for call in fetch_metars.call_args_list],
                          ["2026-12-09", "2026-12-10"])
         figure = component.children[1].children[1].figure
@@ -112,7 +112,7 @@ class ObservationDashboardTests(unittest.TestCase):
             "wind_dir_deg": 180, "pressure_hpa": 1015.0, "present_wx_code": "", "cloud_oktas": 2,
         }])
         component = render_main_section(
-            "meteograms", "HKNW", "ALL", "2026-12-04", 0, "SYNOP", 0, 48,
+            "meteograms", "HKNW", "ALL", "2026-12-04", 0, meteogram_hours=48,
         )
         self.assertEqual([call.args[0] for call in fetch_synop.call_args_list],
                          ["2026-12-03", "2026-12-04"])
@@ -186,7 +186,7 @@ class ObservationDashboardTests(unittest.TestCase):
                 )
             with patch("metos.ingestion.storage.get_connection",
                        side_effect=lambda: (sqlite3.connect(path), "sqlite")):
-                component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0)
+                component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0, "METAR")
             trace = component.children[1].children[1].figure.data[0]
             self.assertEqual(trace.x[0].minute, 30)
             self.assertEqual(list(trace.y), [24.0])
@@ -252,7 +252,7 @@ class ObservationDashboardTests(unittest.TestCase):
 
     @patch("metos.dashboard.app.fetch_metar_observations", return_value=pd.DataFrame())
     def test_empty_source_is_explicit(self, _fetch):
-        component = render_main_section("aviation", "HKNW", "ALL", "2026-12-04", 0)
+        component = render_main_section("aviation", "HKNW", "ALL", "2026-12-04", 0, "METAR")
         self.assertIn("No METAR observations", component.children[1].children)
 
     def test_entry_only_shows_in_technologist_section(self):
@@ -334,6 +334,7 @@ class ObservationDashboardTests(unittest.TestCase):
         )
         self.assertEqual(find_component(layout, "station-selector").value, DEFAULT_STATION_ICAO)
         self.assertEqual(find_component(layout, "meteogram-hours").value, 24)
+        self.assertEqual(find_component(layout, "observation-source").value, "SYNOP")
         station = next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO)
         self.assertEqual(station["name"], "Dagoretti Corner")
 

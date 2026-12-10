@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 
 import eccodes
 
-from metos.ingestion import wis2_synop
-from metos.ingestion import storage
+from metos.ingestion import storage, wis2_synop
+from metos.ingestion.stations import FORM_737_STATIONS
 
 
 def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
@@ -50,6 +50,17 @@ def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
 
 
 class Wis2SynopTests(unittest.TestCase):
+    def test_fm12_decodes_all_dashboard_stations(self):
+        bulletin = "AAXX 10094 " + "".join(
+            f"63{station['wmo'].zfill(3)} 42580 50906 10206 20140 38257 40149 84201="
+            for station in FORM_737_STATIONS
+        )
+        records = wis2_synop.decode_fm12(bulletin.encode(), "2026-12-10T09:00:00Z")
+        self.assertCountEqual(
+            [(record[0], record[1]) for record in records],
+            [(f"63{station['wmo'].zfill(3)}", station["icao"]) for station in FORM_737_STATIONS],
+        )
+
     def test_inline_fm12_multistation_and_previous_day(self):
         bulletin = (
             b"SMKE01 HKNA 312300\nAAXX 31234 63741 42580 50906 10206 20140 38257 40149 84201="

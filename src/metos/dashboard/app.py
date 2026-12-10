@@ -1269,7 +1269,7 @@ def show_meteogram_window(active_nav):
     Input("meteogram-hours", "value"),
 )
 def render_main_section(
-    active_nav, icao, selected_region, selected_date, _sync, source="METAR", _refresh=0,
+    active_nav, icao, selected_region, selected_date, _sync, source="SYNOP", _refresh=0,
     meteogram_hours=24,
 ):
     if active_nav in ("technologist", "hydromet"):
