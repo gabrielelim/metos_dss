@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 from dash import dash_table, dcc, html
 from plotly.subplots import make_subplots
 
+from metos.dashboard.active_weather import build_active_weather_rows
 from metos.dashboard.components import CARD_STYLE, THEME, build_kpi_card
 from metos.dashboard.presentation import (
     HOURS_LIST,
@@ -15,6 +16,63 @@ from metos.dashboard.presentation import (
     load_matrix_from_db,
 )
 from metos.ingestion.stations import station_identifier, station_wmo_id
+
+
+def render_active_weather(selected_date, reports):
+    rows = build_active_weather_rows(reports)
+    report_count = sum(row["observed"] != "No report" for row in rows)
+    return html.Div(
+        [
+            html.H3(f"Active SYNOP weather · {selected_date}"),
+            html.P(
+                "Present weather (ww) describes conditions at observation time. "
+                "Past weather (W1/W2) summarizes the preceding 3 or 6 hours when reported."
+            ),
+            html.Div(
+                style={
+                    "backgroundColor": THEME["surface"],
+                    "border": f"1px solid {THEME['border']}",
+                    "borderRadius": "10px",
+                    "padding": "14px",
+                    "marginBottom": "14px",
+                },
+                children=[
+                    build_kpi_card(
+                        "Stations reporting",
+                        str(report_count),
+                        f"of {len(rows)} dashboard stations",
+                        THEME["teal"],
+                    ),
+                ],
+            ),
+            dash_table.DataTable(
+                data=rows,
+                columns=[
+                    {"name": "Station", "id": "station"},
+                    {"name": "Identifier", "id": "identifier"},
+                    {"name": "WMO", "id": "wmo"},
+                    {"name": "Observed (UTC)", "id": "observed"},
+                    {"name": "Present weather (ww)", "id": "present_weather"},
+                    {"name": "Past weather (W1/W2)", "id": "past_weather"},
+                    {"name": "Source", "id": "source"},
+                ],
+                sort_action="native",
+                filter_action="native",
+                page_size=20,
+                style_table={"overflowX": "auto"},
+                style_cell={
+                    "minWidth": "110px",
+                    "maxWidth": "320px",
+                    "whiteSpace": "normal",
+                    "height": "auto",
+                    "textAlign": "left",
+                    "padding": "8px",
+                },
+                style_header={"fontWeight": "700", "backgroundColor": "#f8fafc"},
+            ),
+        ],
+        style={"padding": "20px"},
+    )
 
 
 def render_observations(station, selected_date, source, reports, aviation=False, window=None):

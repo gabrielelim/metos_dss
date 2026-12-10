@@ -271,36 +271,60 @@ class ObservationDashboardTests(unittest.TestCase):
         self.assertIn("Sign in", prompt.children[1].children)
 
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
-    def test_hydrologist_sidebar_is_limited_to_hydromet(self):
+    def test_hydrologist_sidebar_includes_hydromet_and_active_weather(self):
         active, buttons, title = switch_sidebar_nav(
-            0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0,
             {"username": "hydro", "role": "hydrologist"},
             "meteograms",
         )
         self.assertEqual(active, "hydromet")
-        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons), 2)
         self.assertIn("Hydromet", title)
 
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
-    def test_aviation_role_opens_aviation_workspace_only(self):
+    def test_aviation_role_includes_aviation_and_active_weather(self):
         active, buttons, title = switch_sidebar_nav(
-            0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0,
             {"username": "aviation", "role": "aviation"},
             "meteograms",
         )
         self.assertEqual(active, "aviation")
-        self.assertEqual(len(buttons), 1)
+        self.assertEqual(len(buttons), 2)
         self.assertIn("Aviation", title)
 
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="tech-session-store"))
     def test_unknown_stored_role_is_restricted_to_default_view(self):
         active, buttons, _title = switch_sidebar_nav(
-            0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0,
             {"username": "unknown", "role": "unexpected"},
             "hydromet",
         )
         self.assertEqual(active, "meteograms")
         self.assertEqual(len(buttons), 1)
+
+    @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="nav-active-weather"))
+    def test_active_weather_opens_from_sidebar(self):
+        active, _buttons, title = switch_sidebar_nav(
+            0, 0, 1, 0, 0, 0, 0, None, "meteograms",
+        )
+        self.assertEqual(active, "active-weather")
+        self.assertIn("Active Weather", title)
+
+    @patch("metos.dashboard.app.render_active_weather", return_value="active weather")
+    @patch("metos.dashboard.app.fetch_synop_observations")
+    def test_active_weather_tab_loads_all_synop_reports_for_the_date(self, fetch_synop, render):
+        fetch_synop.return_value = pd.DataFrame(columns=[
+            "icao_code", "wmo_station_id", "observation_time_utc", "raw_synop",
+            "temperature_c", "dewpoint_c", "wind_direction_deg", "wind_speed_kt",
+            "pressure_hpa", "sea_level_pressure_hpa", "cloud_amount", "present_weather",
+            "source",
+        ])
+        result = render_main_section(
+            "active-weather", "HKNC", "ALL", "2026-12-10", 0, "METAR",
+        )
+        self.assertEqual(result, "active weather")
+        fetch_synop.assert_called_once_with("2026-12-10")
+        render.assert_called_once()
 
     @patch("metos.dashboard.app.authenticate_user")
     @patch("metos.dashboard.app.ctx", SimpleNamespace(triggered_id="modal-signin-submit"))

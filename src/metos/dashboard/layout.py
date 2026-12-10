@@ -396,6 +396,7 @@ def build_layout(app):
                                 children=[
                                     nav_button("Meteograms (Home)", "📈", "nav-meteograms", True),
                                     nav_button("Aviation Forecasters", "✈️", "nav-aviation", False),
+                                    nav_button("Active Weather", "🌦️", "nav-active-weather", False),
                                     nav_button("Hydromet", "💧", "nav-hydromet", False),
                                     nav_button("Forecasters Desk", "🧭", "nav-forecasters", False),
                                     nav_button("Climate Analysis", "🌍", "nav-climate", False),

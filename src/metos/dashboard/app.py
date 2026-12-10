@@ -29,6 +29,7 @@ from metos.dashboard.presentation import (
     load_matrix_from_db,
 )
 from metos.dashboard.views import (
+    render_active_weather,
     render_climate,
     render_forecasters,
     render_hydromet,
@@ -362,6 +363,7 @@ def update_wis2_detection_alert(_interval, _clicks, dismissed, visible):
     Output("topbar-section-title", "children"),
     Input("nav-meteograms", "n_clicks"),
     Input("nav-aviation", "n_clicks"),
+    Input("nav-active-weather", "n_clicks"),
     Input("nav-hydromet", "n_clicks"),
     Input("nav-forecasters", "n_clicks"),
     Input("nav-climate", "n_clicks"),
@@ -370,11 +372,13 @@ def update_wis2_detection_alert(_interval, _clicks, dismissed, visible):
     State("active-nav-store", "data"),
 )
 def switch_sidebar_nav(
-    _meteograms, _aviation, _hydromet, _forecasters, _climate, _technologist, session, _current_nav
+    _meteograms, _aviation, _active_weather, _hydromet, _forecasters, _climate,
+    _technologist, session, _current_nav
 ):
     nav_map = {
         "nav-meteograms": ("meteograms", "Home · Station Meteograms"),
         "nav-aviation": ("aviation", "Aviation Forecasters · Aerodrome Desk"),
+        "nav-active-weather": ("active-weather", "Active Weather · SYNOP Stations"),
         "nav-hydromet": ("hydromet", "Hydromet · Basin Rainfall"),
         "nav-forecasters": ("forecasters", "Forecasters Desk · Form 737"),
         "nav-climate": ("climate", "Climate Analysis · Monthly Normals"),
@@ -383,16 +387,20 @@ def switch_sidebar_nav(
     all_nav = [
         ("Meteograms (Home)", "📈", "meteograms"),
         ("Aviation Forecasters", "✈️", "aviation"),
+        ("Active Weather", "🌦️", "active-weather"),
         ("Hydromet", "💧", "hydromet"),
         ("Forecasters Desk", "🧭", "forecasters"),
         ("Climate Analysis", "🌍", "climate"),
         ("Technologist Entry", "✍️", "technologist"),
     ]
     role_nav = {
-        "hydrologist": ("hydromet",),
-        "aviation": ("aviation",),
-        "forecaster": ("meteograms", "aviation", "forecasters", "climate"),
-        "technologist": ("meteograms", "aviation", "hydromet", "forecasters", "climate", "technologist"),
+        "hydrologist": ("hydromet", "active-weather"),
+        "aviation": ("aviation", "active-weather"),
+        "forecaster": ("meteograms", "aviation", "active-weather", "forecasters", "climate"),
+        "technologist": (
+            "meteograms", "aviation", "active-weather", "hydromet", "forecasters",
+            "climate", "technologist",
+        ),
         "it_admin": tuple(item[2] for item in all_nav),
     }
     defaults = {
@@ -1465,6 +1473,12 @@ def render_main_section(
 ):
     if active_nav in ("technologist", "hydromet"):
         return None
+    if active_nav == "active-weather":
+        imported = fetch_synop_observations(selected_date)
+        reports = prepare_observations(
+            "SYNOP", imported, pd.DataFrame(), DASHBOARD_STATIONS,
+        )
+        return render_active_weather(selected_date, reports)
     icao = icao or DEFAULT_STATION_ICAO
     station = next(
         (item for item in DASHBOARD_STATIONS if station_identifier(item) == icao),
