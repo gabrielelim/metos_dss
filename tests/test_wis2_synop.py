@@ -307,7 +307,10 @@ class Wis2SynopTests(unittest.TestCase):
                  patch.object(storage, "get_connection", side_effect=connect):
                 wis2_synop.update_watchdog("listening")
                 self.assertEqual(storage.fetch_wis2_watchdog()[0], "listening")
+                with sqlite3.connect(path) as conn:
+                    conn.execute("UPDATE wis2_watchdog SET state = 'stale' WHERE id = 1")
                 wis2_synop.save_records(records, record_detections=True)
+                self.assertEqual(storage.fetch_wis2_watchdog()[0], "listening")
                 with sqlite3.connect(path) as conn:
                     conn.execute(
                         "UPDATE kmd_synop_obs SET source = 'Technologist SYNOP' WHERE wmo_station_id = ?",
@@ -322,6 +325,35 @@ class Wis2SynopTests(unittest.TestCase):
                 self.assertEqual(conn.execute(
                     "SELECT source FROM kmd_synop_obs WHERE wmo_station_id = '63740'"
                 ).fetchone()[0], "Technologist SYNOP")
+
+    def test_watchdog_is_marked_stale_after_five_minutes_without_a_save(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "test.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
+            last_save = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+            with sqlite3.connect(path) as conn:
+                conn.execute(storage.WIS2_WATCHDOG_TABLE_SQL)
+                conn.execute(storage.WIS2_SAVE_STATUS_TABLE_SQL)
+                conn.execute(
+                    "INSERT INTO wis2_watchdog (id, state, updated_at_utc) VALUES (1, ?, ?)",
+                    ("finished", last_save.isoformat()),
+                )
+                conn.execute(
+                    "INSERT INTO wis2_save_status (id, saved_at_utc, observation_count) "
+                    "VALUES (1, ?, 1)",
+                    (last_save.isoformat(),),
+                )
+
+            with patch.object(storage, "get_connection", side_effect=connect):
+                still_active = storage.refresh_wis2_watchdog(
+                    now=last_save + timedelta(minutes=4, seconds=59)
+                )
+                self.assertEqual(still_active[0], "finished")
+                stale = storage.refresh_wis2_watchdog(
+                    now=last_save + timedelta(minutes=5)
+                )
+                self.assertEqual(stale[0], "stale")
+                self.assertEqual(storage.fetch_wis2_watchdog()[0], "stale")
 
     def test_watchdog_detection_failure_rolls_back_batch(self):
         records = wis2_synop.decode_bufr(bufr_fixture(False))

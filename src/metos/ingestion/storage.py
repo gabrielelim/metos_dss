@@ -292,6 +292,48 @@ def fetch_wis2_watchdog():
         conn.close()
 
 
+def refresh_wis2_watchdog(max_save_age_minutes=5, *, now=None):
+    """Mark the watchdog stale when no WIS2 observation has been saved recently."""
+    if max_save_age_minutes <= 0:
+        raise ValueError("Maximum save age must be positive")
+    conn, dialect = get_connection()
+    try:
+        if not _table_exists(conn, dialect, "wis2_watchdog"):
+            return None
+        with conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT state, updated_at_utc FROM wis2_watchdog WHERE id = 1")
+            status = cursor.fetchone()
+            if status is None:
+                return None
+
+            last_activity = status[1]
+            if _table_exists(conn, dialect, "wis2_save_status"):
+                cursor.execute("SELECT saved_at_utc FROM wis2_save_status WHERE id = 1")
+                saved_at = cursor.fetchone()
+                if saved_at is not None:
+                    last_activity = saved_at[0]
+
+            last_activity = (
+                last_activity
+                if isinstance(last_activity, datetime)
+                else datetime.fromisoformat(last_activity)
+            )
+            now = now or datetime.now(timezone.utc)
+            if last_activity.utcoffset() is None or now.utcoffset() is None:
+                raise ValueError("WIS2 watchdog timestamps must include a timezone")
+            age = now.astimezone(timezone.utc) - last_activity.astimezone(timezone.utc)
+            if age >= timedelta(minutes=max_save_age_minutes) and status[0] != "stale":
+                cursor.execute(
+                    "UPDATE wis2_watchdog SET state = 'stale' WHERE id = 1 AND state <> 'stale'"
+                )
+                cursor.execute("SELECT state, updated_at_utc FROM wis2_watchdog WHERE id = 1")
+                status = cursor.fetchone()
+            return status
+    finally:
+        conn.close()
+
+
 def fetch_wis2_detections(after_id, limit=50):
     """Return the next page of detections after a viewer's dismissed cursor."""
     conn, dialect = get_connection()

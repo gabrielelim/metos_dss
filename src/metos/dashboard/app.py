@@ -65,9 +65,9 @@ from metos.ingestion.storage import (
     fetch_synop_observations,
     fetch_wis2_detections,
     fetch_wis2_save_status,
-    fetch_wis2_watchdog,
     get_connection,
     parse_raw_metar,
+    refresh_wis2_watchdog,
     save_metar_observations,
     save_observation,
 )
@@ -239,30 +239,25 @@ def request_wis2_import(clicks, sync_count):
 )
 def update_wis2_watchdog(_interval):
     try:
-        status = fetch_wis2_watchdog()
+        status = refresh_wis2_watchdog()
     except (sqlite3.Error, psycopg2.Error, OSError):
         app.logger.exception("Failed to load WIS2 watchdog status")
         return html.Span("WIS2 watchdog unavailable: database error.", style={"color": "#b91c1c"})
+    except (TypeError, ValueError):
+        app.logger.exception("Invalid WIS2 watchdog timestamp")
+        return html.Span("WIS2 watchdog: invalid listener timestamp.", style={"color": "#b91c1c"})
     if status is None:
         return html.Span("WIS2 watchdog: no listener status recorded yet.",
                          style={"color": THEME["text_muted"]})
     state, updated_at = status
-    try:
-        updated = datetime.fromisoformat(updated_at)
-        if updated.utcoffset() is None:
-            raise ValueError("missing timezone")
-    except (TypeError, ValueError):
-        app.logger.error("Invalid WIS2 watchdog timestamp: %r", updated_at)
-        return html.Span("WIS2 watchdog: invalid listener timestamp.", style={"color": "#b91c1c"})
-    stale = datetime.now(UTC) - updated > timedelta(minutes=45)
-    if stale:
+    if state == "stale":
         message = (
-            f"WIS2 watchdog: last state {state} at {updated_at} is stale; "
-            "workflow may be delayed or stopped."
+            "WIS2 watchdog: no observation saved in 5 minutes; "
+            f"the listener will retry. Last listener activity was at {updated_at}."
         )
     else:
         message = f"WIS2 watchdog: last listener state {state} at {updated_at}."
-    color = "#b91c1c" if stale or state == "failed" else THEME["teal"]
+    color = "#b91c1c" if state in {"stale", "failed"} else THEME["teal"]
     return html.Span(message, style={"color": color})
 
 

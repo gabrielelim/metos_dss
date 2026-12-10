@@ -148,21 +148,20 @@ class DashboardSourceTests(unittest.TestCase):
         with patch("metos.dashboard.app.fetch_wis2_save_status", side_effect=sqlite3.OperationalError):
             self.assertIn("unavailable", update_wis2_save_status(2).children)
 
-    @patch("metos.dashboard.app.datetime")
-    @patch("metos.dashboard.app.fetch_wis2_watchdog")
-    def test_watchdog_reports_stale_failed_and_missing_states(self, fetch, clock):
-        clock.now.return_value = datetime(2026, 12, 10, 11, 0, tzinfo=UTC)
-        clock.fromisoformat.side_effect = datetime.fromisoformat
-        fetch.return_value = None
+    @patch("metos.dashboard.app.refresh_wis2_watchdog")
+    def test_watchdog_reports_stale_failed_and_missing_states(self, refresh):
+        refresh.return_value = None
         self.assertIn("no listener status", update_wis2_watchdog(0).children)
-        fetch.return_value = ("finished", "2026-12-10T10:00:00+00:00")
-        self.assertIn("stale", update_wis2_watchdog(0).children)
-        fetch.return_value = ("failed", "2026-12-10T10:59:00+00:00")
+        refresh.return_value = ("stale", "2026-12-10T10:00:00+00:00")
+        status = update_wis2_watchdog(0)
+        self.assertIn("no observation saved in 5 minutes", status.children)
+        self.assertEqual(status.style["color"], "#b91c1c")
+        refresh.return_value = ("failed", "2026-12-10T10:59:00+00:00")
         status = update_wis2_watchdog(0)
         self.assertIn("failed", status.children)
         self.assertEqual(status.style["color"], "#b91c1c")
-        fetch.return_value = ("listening", "invalid")
-        self.assertIn("invalid", update_wis2_watchdog(0).children)
+        refresh.return_value = ("listening", "2026-12-10T10:59:00+00:00")
+        self.assertIn("listening", update_wis2_watchdog(0).children)
 
     @patch("metos.dashboard.app.fetch_wis2_detections")
     @patch("metos.dashboard.app.ctx")
