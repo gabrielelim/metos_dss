@@ -214,38 +214,26 @@ This is a live feed, not a historical backfill. Imported reports are shown in
 the SYNOP observation views and Forecasters Desk.
 WIS2 reports are labeled **WIS2 SYNOP**. The dashboard displays the latest
 successful WIS2 database save time and number of observations saved in that
-batch, refreshing every minute. Saves made before this status feature was
-installed are not reflected; the status does not indicate whether the listener
-is currently running or healthy.
+batch, refreshing every minute. After a dashboard page opens, the asynchronous
+watchdog starts a five-minute background listener if no listener status exists,
+the listener has failed, or no WIS2 observation has been saved for five
+minutes. It checks every 60 seconds. Signed-in
+technologists and hydrologists can also use **Run WIS2 import now** to start a
+listener immediately. New observations are saved as received and displayed on
+the dashboard's next 60-second refresh. No GitHub token or Actions workflow is
+required for WIS2.
 
-The GitHub Actions workflow checks the latest database save every five minutes.
-At each check, if there has been no save for at least five minutes, it starts a
-five-minute listener; scheduled retries continue every five minutes until an
-observation is saved. Manual runs from GitHub or the dashboard always start a
-listener, even if a recent save exists.
-The button is available to signed-in technologists and hydrologists. Configure
-`WIS2_GITHUB_TOKEN` as a server environment secret with Actions write access to
-the repository; optionally set `WIS2_GITHUB_REPOSITORY` if the dashboard is
-deployed for a different repository. Never expose this token to the browser or
-commit it to Git. The button dispatches the workflow on `main`; the listener
-runs for up to five minutes and saves observations to the database as they
-arrive. The dashboard refreshes database-backed observations every 60 seconds,
-so no manual refresh is needed. If WIS2 is quiet, scheduled retries can keep
-using runner time until a save occurs. GitHub-hosted standard runners are free
-for public repositories, subject to GitHub's usage policies.
-Runs may be delayed or disabled after repository inactivity. Observations
-published while the subscriber is offline may be missed; delivery depends on
-the broker's QoS and session retention.
+Run a single dashboard server process/worker so its in-process lock prevents
+duplicate listeners. The server needs outbound TLS access to the broker on
+port 8883 and the cache over HTTPS. Observations published while the listener
+is offline may be missed; delivery depends on the broker's QoS and session
+retention.
 
-The dashboard watchdog shows the scheduled listener's last reported state and
-warns if it has not updated for 45 minutes. The scheduled workflow separately
-retries when the latest database save is at least five minutes old. Since the
-freshness check runs every five minutes, recovery may take up to about ten
-minutes after a save. This is not a continuous health check: failures before
-the listener starts, database outages, GitHub scheduling delays, or a terminated
-runner may leave the last state unchanged. A visible alert is recorded for each
-decoded SYNOP detection at a configured dashboard station, even if a
-technologist's report prevents an overwrite. Alerts remain
+The watchdog marks the listener stale when no observation has been saved for
+five minutes and retries failed or stale listeners while the dashboard process
+is running. It cannot run when the dashboard process is stopped. A visible
+alert is recorded for each decoded SYNOP detection at a configured dashboard
+station, even if a technologist's report prevents an overwrite. Alerts remain
 until dismissed in that browser; dismissal does not affect other viewers.
 The dashboard shows up to 50 at a time, and the next batch appears after
 dismissal. Detections are retained in the database with no automatic cleanup,
@@ -253,15 +241,13 @@ so operators should manage storage according to their retention policy. The
 watchdog records only detections processed after this feature is deployed; it
 cannot backfill missed or previously received notifications.
 
-Set the repository Actions secret `DB_DSN` to an externally reachable PostgreSQL
-connection string for the same database used by the app. For Render Postgres,
-use its **external** database URL with TLS, not the internal URL used by Render
-services. External access and database permissions must permit GitHub-hosted
-runners. Do not commit the URL. The workflow fails if the secret or database
-connection is unavailable.
+The app's `DB_DSN` must point to the same database used by the dashboard. The
+database user must be able to create and update `kmd_synop_obs`,
+`wis2_save_status`, `wis2_watchdog`, and `wis2_detections`; the dashboard also
+needs read access to the latter three tables.
 
-Alternatively, install the project dependencies and run continuously on an
-always-on host:
+For a listener independent of dashboard traffic, install the project
+dependencies and run it under a service supervisor:
 
 ```sh
 python -m metos.ingestion.wis2_synop
@@ -288,7 +274,7 @@ text and precipitation reporting periods vary.
 ### Optional pywis-pubsub listener
 
 The separate listener uses `wis2_synop.yml` and the WMO `pywis-pubsub` client.
-It requires Python 3.12 or newer. It does not replace the scheduled importer.
+It requires Python 3.12 or newer. It does not replace the dashboard-managed listener.
 Install and try it without writing files or database records:
 
 ```sh
