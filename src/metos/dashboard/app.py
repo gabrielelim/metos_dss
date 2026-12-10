@@ -1206,6 +1206,16 @@ app.layout = html.Div(
                     },
                     children=[
                         html.Div(style={"width": "100%", "maxWidth": "410px"}, children=[
+                        html.Img(
+                            src=app.get_asset_url("metos_logo.png"),
+                            alt="MetOS logo",
+                            style={
+                                "width": "64px",
+                                "height": "64px",
+                                "objectFit": "contain",
+                                "marginBottom": "16px",
+                            },
+                        ),
                         html.Div(
                             style={
                                 "display": "flex",
