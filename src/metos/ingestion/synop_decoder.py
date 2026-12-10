@@ -15,7 +15,7 @@ from metos.ingestion.stations import FORM_737_STATIONS
 @dataclass(frozen=True)
 class DecodedSynop:
     wmo_station_id: str
-    icao_code: str
+    icao_code: str | None
     observation_time_utc: str
     temperature_c: float | None
     dewpoint_c: float | None

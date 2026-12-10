@@ -13,6 +13,7 @@ from metos.dashboard.app import (
     _check_wis2_watchdog,
     _synoptic_check_slot,
     request_wis2_import,
+    render_main_section,
     start_wis2_listener,
     start_wis2_watchdog,
     update_wis2_detection_alert,
@@ -135,6 +136,24 @@ class DashboardSourceTests(unittest.TestCase):
             observations[["icao_code", "temp_dry_c", "source"]].values.tolist(),
             [["HKNA", 24.0, "WIS2 BUFR"]],
         )
+
+    def test_forecasters_refreshes_station_hours_for_wis2_without_icao(self):
+        with sqlite3.connect(self.path) as conn:
+            conn.execute(SYNOP_TABLE_SQL)
+            conn.execute(
+                """INSERT INTO kmd_synop_obs (
+                    wmo_station_id, icao_code, observation_time_utc, temperature_c, source
+                ) VALUES (?, ?, ?, ?, ?)""",
+                ("63686", None, "2026-12-05T12:00:00+00:00", 24, "WIS2 BUFR"),
+            )
+        with patch("metos.ingestion.storage.get_connection", side_effect=self.connect):
+            view = render_main_section(
+                "forecasters", "HKNA", "NATIONAL SYNOPTIC", "2026-12-05", 0,
+            )
+        self.assertEqual(view.children[0].children[2].children[1].children, "1")
+        cell = view.children[1].children[1].data[12]["63686"]
+        self.assertIn("WIS2 SYNOP", cell)
+        self.assertEqual(cell.count("WIS2 SYNOP"), 1)
 
     def test_pasted_metar_inches_of_mercury_convert_to_hpa(self):
         record = parse_raw_metar("HKNA 051230Z 09008KT 24/14 A2992", "2026-12-05")
