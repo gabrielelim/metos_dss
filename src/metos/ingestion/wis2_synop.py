@@ -22,6 +22,7 @@ from metos.ingestion.storage import (
     WIS2_DETECTIONS_TABLE_SQL,
     WIS2_SAVE_STATUS_TABLE_SQL,
     WIS2_WATCHDOG_TABLE_SQL,
+    fetch_wis2_save_status,
     get_connection,
 )
 from metos.ingestion.synop_decoder import SynopDecoder
@@ -34,6 +35,21 @@ STATIONS = {
     f"63{station['wmo'].zfill(3)}": station["icao"]
     for station in FORM_737_STATIONS
 }
+
+
+def save_status_is_stale(max_age_minutes, *, now=None):
+    """Return whether no WIS2 database save occurred within the given interval."""
+    if max_age_minutes <= 0:
+        raise ValueError("Maximum save age must be positive")
+    status = fetch_wis2_save_status()
+    if status is None:
+        return True
+    saved_at = datetime.fromisoformat(status[0])
+    now = now or datetime.now(timezone.utc)
+    if saved_at.utcoffset() is None or now.utcoffset() is None:
+        raise ValueError("WIS2 save and comparison timestamps must include a timezone")
+    age = now.astimezone(timezone.utc) - saved_at.astimezone(timezone.utc)
+    return age >= timedelta(minutes=max_age_minutes)
 
 
 def _value(handle, *keys):
@@ -452,8 +468,18 @@ def main():
     parser.add_argument("--client-id", default="metos-wis2-synop")
     parser.add_argument("--duration-seconds", type=int, help="Stop after this many seconds")
     parser.add_argument("--watchdog", action="store_true", help="Record listener status and detections")
+    parser.add_argument(
+        "--only-if-save-stale-minutes",
+        type=int,
+        help="Skip listening unless the last WIS2 database save is this old",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    if args.only_if_save_stale_minutes is not None and not save_status_is_stale(
+        args.only_if_save_stale_minutes
+    ):
+        LOG.info("Skipping WIS2 listener: a database save is still recent")
+        return
     run(args.broker, args.cache_host, args.client_id, args.duration_seconds, watchdog=args.watchdog)
 
 

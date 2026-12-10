@@ -139,6 +139,11 @@ class ObservationDashboardTests(unittest.TestCase):
         traces = component.children[1].children[1].figure.data
         self.assertEqual(list(traces[0].y), [24, 25])
         self.assertEqual(list(traces[1].y), [13, 14])
+        self.assertTrue(traces[0].connectgaps)
+        self.assertTrue(traces[1].connectgaps)
+        self.assertEqual(traces[2].type, "bar")
+        self.assertTrue(pd.isna(traces[2].y[0]))
+        self.assertEqual(traces[2].y[1], 10.0)
         self.assertEqual(traces[0].x[0].minute, 30)
         self.assertAlmostEqual(traces[3].y[0], 1013.207, places=2)
         self.assertEqual(traces[3].y[1], 1014)
@@ -202,6 +207,8 @@ class ObservationDashboardTests(unittest.TestCase):
         self.assertEqual(cards[3].children[1].children, "1014.0 hPa")
         self.assertIn("QNH · 11:45 UTC", cards[3].children[2].children)
         figure = component.children[1].children[1].figure
+        self.assertEqual(figure.layout.barmode, "group")
+        self.assertEqual(figure.data[2].type, "bar")
         self.assertEqual([shape.y0 for shape in figure.layout.shapes], [15, 20])
         self.assertTrue(all(shape.yref == "y2" for shape in figure.layout.shapes))
 

@@ -13,7 +13,10 @@ The Meteograms period selector defaults to the last 24 hours and offers 6 to
 other date it ends at midnight after the selected date. The chart, summary
 cards and table use the same window, including reports from preceding dates.
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
-and pressure at each report's actual UTC time. Imported SYNOP and manual Form
+and pressure at each report's actual UTC time. Temperature, dewpoint and
+pressure traces are linearly connected across missing values for display only;
+no interpolated observations are added to the database or table. Wind speed is
+shown as grouped bars. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
 station pressure and sea-level pressure are not labelled as QNH. The station
 meteogram shows observed period extremes, paired temperature/dewpoint
@@ -215,19 +218,34 @@ batch, refreshing every minute. Saves made before this status feature was
 installed are not reflected; the status does not indicate whether the listener
 is currently running or healthy.
 
-The GitHub Actions workflow listens for five minutes every 15 minutes and can
-also be started manually. It runs on `main` once merged. GitHub-hosted standard
-runners are free for public repositories, subject to GitHub's usage policies.
+The GitHub Actions workflow checks the latest database save every five minutes.
+At each check, if there has been no save for at least five minutes, it starts a
+five-minute listener; scheduled retries continue every five minutes until an
+observation is saved. Manual runs from GitHub or the dashboard always start a
+listener, even if a recent save exists.
+The button is available to signed-in technologists and hydrologists. Configure
+`WIS2_GITHUB_TOKEN` as a server environment secret with Actions write access to
+the repository; optionally set `WIS2_GITHUB_REPOSITORY` if the dashboard is
+deployed for a different repository. Never expose this token to the browser or
+commit it to Git. The button dispatches the workflow on `main`; the listener
+runs for up to five minutes and saves observations to the database as they
+arrive. The dashboard refreshes database-backed observations every 60 seconds,
+so no manual refresh is needed. If WIS2 is quiet, scheduled retries can keep
+using runner time until a save occurs. GitHub-hosted standard runners are free
+for public repositories, subject to GitHub's usage policies.
 Runs may be delayed or disabled after repository inactivity. Observations
 published while the subscriber is offline may be missed; delivery depends on
 the broker's QoS and session retention.
 
 The dashboard watchdog shows the scheduled listener's last reported state and
-warns if it has not updated for 45 minutes. This is not a continuous health
-check: failures before the listener starts, database outages, GitHub scheduling
-delays, or a terminated runner may leave the last state unchanged. A visible
-alert is recorded for each decoded SYNOP detection at a configured dashboard
-station, even if a technologist's report prevents an overwrite. Alerts remain
+warns if it has not updated for 45 minutes. The scheduled workflow separately
+retries when the latest database save is at least five minutes old. Since the
+freshness check runs every five minutes, recovery may take up to about ten
+minutes after a save. This is not a continuous health check: failures before
+the listener starts, database outages, GitHub scheduling delays, or a terminated
+runner may leave the last state unchanged. A visible alert is recorded for each
+decoded SYNOP detection at a configured dashboard station, even if a
+technologist's report prevents an overwrite. Alerts remain
 until dismissed in that browser; dismissal does not affect other viewers.
 The dashboard shows up to 50 at a time, and the next batch appears after
 dismissal. Detections are retained in the database with no automatic cleanup,

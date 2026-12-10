@@ -2,7 +2,7 @@ name: Import WIS2 SYNOP observations
 
 on:
   schedule:
-    - cron: "7,22,37,52 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -41,6 +41,12 @@ jobs:
             exit 1
           fi
           python -c "from metos.ingestion.storage import get_connection; conn, _ = get_connection(); conn.close()"
-          python -m metos.ingestion.wis2_synop \
-            --client-id "metos-wis2-${GITHUB_REPOSITORY_ID}" \
-            --duration-seconds 300 --watchdog
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            python -m metos.ingestion.wis2_synop \
+              --client-id "metos-wis2-${GITHUB_REPOSITORY_ID}" \
+              --duration-seconds 300 --watchdog --only-if-save-stale-minutes 5
+          else
+            python -m metos.ingestion.wis2_synop \
+              --client-id "metos-wis2-${GITHUB_REPOSITORY_ID}" \
+              --duration-seconds 300 --watchdog
+          fi

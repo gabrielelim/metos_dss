@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+import urllib.request
 from datetime import UTC, datetime, timedelta, timezone
 
 import dash
@@ -102,6 +103,36 @@ BASIN_RATING_CURVES = {
 }
 
 
+def dispatch_wis2_import():
+    """Request a WIS2 listener run through GitHub Actions."""
+    token = os.environ.get("WIS2_GITHUB_TOKEN")
+    if not token:
+        raise RuntimeError("WIS2_GITHUB_TOKEN is not configured.")
+    repository = os.environ.get("WIS2_GITHUB_REPOSITORY", "gabrielelim/metos_dss")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise ValueError("WIS2_GITHUB_REPOSITORY must be in owner/repository format.")
+
+    url = (
+        f"https://api.github.com/repos/{repository}"
+        "/actions/workflows/import-wis2-synop.yml/dispatches"
+    )
+    request = urllib.request.Request(
+        url,
+        data=json.dumps({"ref": "main"}).encode("utf-8"),
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "User-Agent": "MetOS-Dashboard",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        if response.status != 204:
+            raise RuntimeError(f"GitHub returned unexpected status {response.status}.")
+
+
 
 def compute_rating_discharge(basin_name: str, level_m: float | None) -> float | None:
     """Computes Q = a * (H - h0)^b when water level is known without a direct Q measurement."""
@@ -167,6 +198,39 @@ def update_wis2_save_status(_interval):
         return html.Span("WIS2: no database save recorded yet.", style={"color": THEME["text_muted"]})
     saved_at, count = status
     return f"WIS2: saved {count} observation(s) to the database at {saved_at}."
+
+
+@app.callback(
+    Output("wis2-import-status", "children"),
+    Output("db-sync-trigger", "data", allow_duplicate=True),
+    Input("wis2-import-button", "n_clicks"),
+    State("db-sync-trigger", "data"),
+    prevent_initial_call=True,
+)
+def request_wis2_import(clicks, sync_count):
+    if not clicks:
+        return dash.no_update, dash.no_update
+    if (
+        not has_request_context()
+        or server_session.get("role") not in {"technologist", "hydrologist"}
+    ):
+        return "Sign in as a technologist or hydrologist to request a WIS2 import.", dash.no_update
+    try:
+        dispatch_wis2_import()
+    except (OSError, RuntimeError, ValueError):
+        app.logger.exception("Failed to request a WIS2 import")
+        return (
+            "Could not start the WIS2 import. Check the server's GitHub Actions configuration.",
+            dash.no_update,
+        )
+    message = (
+        "WIS2 import requested. The listener runs for up to five minutes; observations "
+        "are saved as received and appear on the dashboard automatically within 60 seconds."
+    )
+    return (
+        message,
+        (sync_count or 0) + 1,
+    )
 
 
 @app.callback(
@@ -1124,6 +1188,7 @@ def process_modal_auth(
         if session and session.get("role") in ROLE_PERMISSIONS:
             if has_request_context() and server.secret_key:
                 server_session.clear()
+                server_session["role"] = session["role"]
                 if session["role"] in {"technologist", "hydrologist"}:
                     server_session["basin_user"] = session["username"]
                 if session["role"] == "hydrologist":

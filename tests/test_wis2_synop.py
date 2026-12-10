@@ -1,8 +1,10 @@
 import base64
 import json
 import sqlite3
+import sys
 import tempfile
 import unittest
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -50,6 +52,35 @@ def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
 
 
 class Wis2SynopTests(unittest.TestCase):
+    @patch.object(wis2_synop, "fetch_wis2_save_status")
+    def test_save_status_staleness_controls_automatic_listener_retry(self, fetch_status):
+        now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)
+        fetch_status.return_value = None
+        self.assertTrue(wis2_synop.save_status_is_stale(5, now=now))
+        fetch_status.return_value = (
+            (now - timedelta(minutes=4, seconds=59)).isoformat(), 1
+        )
+        self.assertFalse(wis2_synop.save_status_is_stale(5, now=now))
+        fetch_status.return_value = ((now - timedelta(minutes=5)).isoformat(), 1)
+        self.assertTrue(wis2_synop.save_status_is_stale(5, now=now))
+        fetch_status.return_value = ("2026-12-10T11:55:00", 1)
+        with self.assertRaisesRegex(ValueError, "timezone"):
+            wis2_synop.save_status_is_stale(5, now=now)
+        with self.assertRaisesRegex(ValueError, "positive"):
+            wis2_synop.save_status_is_stale(0, now=now)
+
+    @patch.object(wis2_synop, "run")
+    @patch.object(wis2_synop, "save_status_is_stale", return_value=False)
+    def test_scheduled_retry_skips_listener_when_database_save_is_recent(self, stale, run):
+        argv = [
+            "wis2_synop", "--duration-seconds", "300", "--watchdog",
+            "--only-if-save-stale-minutes", "5",
+        ]
+        with patch.object(sys, "argv", argv):
+            wis2_synop.main()
+        stale.assert_called_once_with(5)
+        run.assert_not_called()
+
     def test_fm12_decodes_all_dashboard_stations(self):
         bulletin = "AAXX 10094 " + "".join(
             f"63{station['wmo'].zfill(3)} 42580 50906 10206 20140 38257 40149 84201="
