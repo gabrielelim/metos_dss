@@ -468,8 +468,14 @@ def build_layout(app):
                                             dcc.Dropdown(
                                                 id="meteogram-hours",
                                                 options=[
-                                                    {"label": f"Last {hours} hours", "value": hours}
-                                                    for hours in (6, 12, 24, 48, 72, 168)
+                                                    {
+                                                        "label": "Last 24 observations",
+                                                        "value": "24-observations",
+                                                    },
+                                                    *[
+                                                        {"label": f"Last {hours} hours", "value": hours}
+                                                        for hours in (6, 12, 24, 48, 72, 168)
+                                                    ],
                                                 ],
                                                 value=24,
                                                 clearable=False,

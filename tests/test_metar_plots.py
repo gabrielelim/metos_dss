@@ -103,6 +103,35 @@ class ObservationDashboardTests(unittest.TestCase):
         fetch_metars.assert_called_once_with("2026-12-10", "HKNW")
         self.assertEqual(list(component.children[1].children[1].figure.data[0].y), [25])
 
+    @patch("metos.dashboard.app.fetch_metar_observations")
+    def test_meteogram_observation_window_uses_latest_24_reports(self, fetch_metars):
+        times = pd.date_range(end="2026-12-10T23:00Z", periods=30, freq="4h")
+        records = []
+        for index, timestamp in enumerate(times):
+            record = self.reports.iloc[1].to_dict()
+            record.update(
+                observation_time_utc=timestamp.isoformat(),
+                temperature_c=float(index),
+            )
+            records.append(record)
+        fetch_metars.side_effect = lambda date, _icao: pd.DataFrame(
+            [record for record in records if record["observation_time_utc"].startswith(date)]
+        )
+
+        component = render_main_section(
+            "meteograms", "HKNW", "ALL", "2026-12-10", 0, "METAR",
+            meteogram_hours="24-observations",
+        )
+        self.assertEqual([call.args[0] for call in fetch_metars.call_args_list],
+                         [f"2026-12-{day:02d}" for day in range(4, 11)])
+        figure = component.children[1].children[1].figure
+        self.assertEqual(list(figure.data[0].y), list(map(float, range(6, 30))))
+        self.assertEqual(
+            figure.layout.xaxis.range,
+            (times[6].to_pydatetime(), datetime(2026, 12, 11, tzinfo=UTC)),
+        )
+        self.assertEqual(len(component.children[-1].children[1].data), 24)
+
     @patch("metos.dashboard.app.fetch_date_observations")
     @patch("metos.dashboard.app.fetch_synop_observations")
     def test_historical_meteogram_includes_imported_and_manual_previous_days(

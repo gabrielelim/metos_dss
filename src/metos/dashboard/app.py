@@ -1547,11 +1547,14 @@ def render_main_section(
     all_stations = active_nav == "forecasters"
     window = None
     dates = [selected_date]
+    observation_limit = False
     if active_nav == "meteograms":
         now = datetime.now(UTC)
         day_start = datetime.fromisoformat(selected_date).replace(tzinfo=UTC)
         end = now if day_start.date() == now.date() else day_start + timedelta(days=1)
-        start = end - timedelta(hours=meteogram_hours)
+        observation_limit = meteogram_hours == "24-observations"
+        period_hours = 168 if observation_limit else meteogram_hours
+        start = end - timedelta(hours=period_hours)
         window = (start, end)
         dates = []
         day = start.date()
@@ -1610,6 +1613,11 @@ def render_main_section(
     if window and not reports.empty:
         times = reports["observation_time_utc"]
         reports = reports[(times >= window[0]) & (times < window[1])]
+    if observation_limit and not reports.empty:
+        reports = reports.sort_values(
+            "observation_time_utc", kind="stable"
+        ).tail(24)
+        window = (reports["observation_time_utc"].iloc[0], end)
     if active_nav in ("meteograms", "aviation"):
         view = render_observations(
             station, selected_date, source, reports, active_nav == "aviation", window,
