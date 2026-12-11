@@ -5,6 +5,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from dash import dash_table, dcc, html
 from plotly.subplots import make_subplots
+from scipy.interpolate import PchipInterpolator
 
 from metos.dashboard.components import CARD_STYLE, THEME, build_kpi_card
 from metos.dashboard.presentation import (
@@ -17,7 +18,40 @@ from metos.dashboard.presentation import (
 from metos.ingestion.stations import station_identifier, station_wmo_id
 
 
-def render_observations(station, selected_date, source, reports, aviation=False, window=None):
+def meteogram_line(times, values, mode, max_gap_hours, step_minutes=30):
+    """Return display-only line points, separated at long observation gaps."""
+    data = pd.DataFrame({"time": times, "value": values})
+    data["time"] = pd.to_datetime(data["time"], utc=True)
+    data["value"] = pd.to_numeric(data["value"], errors="coerce")
+    data = data.replace({"value": {np.inf: np.nan, -np.inf: np.nan}})
+    data = data.dropna().sort_values("time", kind="stable").drop_duplicates("time")
+    if data.empty:
+        return [], []
+
+    segments = (data["time"].diff() > pd.Timedelta(hours=max_gap_hours)).cumsum()
+    line_times, line_values = [], []
+    for _, segment in data.groupby(segments, sort=False):
+        if line_times:
+            line_times.append(None)
+            line_values.append(None)
+        times = pd.DatetimeIndex(segment["time"])
+        values = segment["value"].to_numpy(dtype=float)
+        if mode == "pchip" and len(segment) > 1:
+            grid = pd.date_range(times[0], times[-1], freq=f"{step_minutes}min")
+            grid = grid.union(times).sort_values()
+            x = (times - times[0]).total_seconds().to_numpy() / 3600
+            x_grid = (grid - times[0]).total_seconds().to_numpy() / 3600
+            values = PchipInterpolator(x, values, extrapolate=False)(x_grid)
+            times = grid
+        line_times.extend(times.to_pydatetime().tolist())
+        line_values.extend(values.tolist())
+    return line_times, line_values
+
+
+def render_observations(
+    station, selected_date, source, reports, aviation=False, window=None,
+    smooth_mode="pchip", max_gap_hours=3,
+):
     period = (
         f"{window[0]:%Y-%m-%d %H:%M}–{window[1]:%Y-%m-%d %H:%M} UTC"
         if window else f"{selected_date} UTC"
@@ -55,8 +89,8 @@ def render_observations(station, selected_date, source, reports, aviation=False,
                     x=x,
                     y=group[field].tolist(),
                     name=f"{label} {name}",
-                    mode="lines+markers",
-                    connectgaps=True,
+                    mode="lines+markers" if aviation else "markers",
+                    connectgaps=aviation,
                     line={"color": color, "dash": "dot" if label == "Form 737" else "solid"},
                     legendgroup=label,
                 ),
@@ -80,8 +114,9 @@ def render_observations(station, selected_date, source, reports, aviation=False,
                 x=x,
                 y=group["pressure_hpa"].tolist(),
                 name=f"{label} {group['pressure_kind'].iloc[0]}",
-                mode="lines+markers",
-                connectgaps=True,
+                mode="lines+markers" if aviation else "markers",
+                connectgaps=aviation,
+                marker={"color": "#8b5cf6"} if not aviation else None,
                 legendgroup=label,
             ),
             row=3,
@@ -93,13 +128,36 @@ def render_observations(station, selected_date, source, reports, aviation=False,
                     x=x,
                     y=group["sea_level_pressure_hpa"].tolist(),
                     name=f"{label} sea-level pressure",
-                    mode="lines+markers",
-                    connectgaps=True,
+                    mode="lines+markers" if aviation else "markers",
+                    connectgaps=aviation,
+                    marker={"color": THEME["aviation_blue"]} if not aviation else None,
                     legendgroup=label,
                 ),
                 row=3,
                 col=1,
             )
+        if not aviation:
+            for field, name, color, row in (
+                ("temperature_c", "Temperature", THEME["swiss_red"], 1),
+                ("dewpoint_c", "Dewpoint", "#16a34a", 1),
+                ("pressure_hpa", group["pressure_kind"].iloc[0], "#8b5cf6", 3),
+                ("sea_level_pressure_hpa", "sea-level pressure", THEME["aviation_blue"], 3),
+            ):
+                line_x, line_y = meteogram_line(
+                    group["observation_time_utc"], group[field], smooth_mode, max_gap_hours,
+                )
+                if not line_x:
+                    continue
+                line = {"color": color, "dash": "dot" if label == "Form 737" else "solid"}
+                if smooth_mode == "spline":
+                    line.update(shape="spline", smoothing=0.85)
+                figure.add_trace(
+                    go.Scatter(
+                        x=line_x, y=line_y, name=f"{label} {name} · {smooth_mode.upper()}",
+                        mode="lines", connectgaps=False, line=line, legendgroup=label,
+                    ),
+                    row=row, col=1,
+                )
     if not aviation:
         for speed, label, color in (
             (15, "15 kt watch reference", "#d97706"),

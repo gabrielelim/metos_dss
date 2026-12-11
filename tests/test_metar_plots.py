@@ -21,6 +21,7 @@ from metos.dashboard.app import (
 from metos.dashboard.app import (
     app as dashboard_app,
 )
+from metos.dashboard.views import meteogram_line
 from metos.ingestion import wis2_pending, wis2_synop
 from metos.ingestion.stations import DEFAULT_STATION_ICAO
 from metos.ingestion.storage import METAR_TABLE_SQL, SYNOP_TABLE_SQL, save_observation
@@ -146,14 +147,91 @@ class ObservationDashboardTests(unittest.TestCase):
         traces = component.children[1].children[1].figure.data
         self.assertEqual(list(traces[0].y), [24, 25])
         self.assertEqual(list(traces[1].y), [13, 14])
-        self.assertTrue(traces[0].connectgaps)
-        self.assertTrue(traces[1].connectgaps)
+        self.assertEqual(traces[0].mode, "markers")
+        self.assertEqual(traces[1].mode, "markers")
         self.assertEqual(traces[2].type, "bar")
         self.assertTrue(pd.isna(traces[2].y[0]))
         self.assertEqual(traces[2].y[1], 10.0)
         self.assertEqual(traces[0].x[0].minute, 30)
         self.assertAlmostEqual(traces[3].y[0], 1013.207, places=2)
         self.assertEqual(traces[3].y[1], 1014)
+
+    def test_interpolation_respects_gap_boundaries_and_irregular_endpoints(self):
+        times = pd.to_datetime([
+            "2026-12-10T12:05Z", "2026-12-10T13:05Z",
+            "2026-12-10T19:10Z", "2026-12-10T20:10Z",
+        ])
+        values = pd.Series([20.0, 22.0, 10.0, 12.0])
+        for mode in ("pchip", "spline", "linear"):
+            with self.subTest(mode=mode):
+                x, y = meteogram_line(times, values, mode, 3)
+                self.assertEqual(y.count(None), 1)
+                self.assertIn(times[1], x)
+                self.assertIn(times[2], x)
+                self.assertEqual(y[x.index(times[-1])], 12.0)
+                _, bridged = meteogram_line(times, values, mode, 7)
+                self.assertNotIn(None, bridged)
+        x, y = meteogram_line(times[:1], values[:1], "pchip", 3)
+        self.assertEqual((len(x), y), (1, [20.0]))
+
+    def test_pchip_segments_do_not_influence_each_other(self):
+        times = pd.to_datetime([
+            "2026-12-10T12:00Z", "2026-12-10T13:00Z",
+            "2026-12-10T19:00Z", "2026-12-10T20:00Z",
+        ])
+        _, y = meteogram_line(times, pd.Series([20, 22, 10, 12]), "pchip", 3)
+        _, changed = meteogram_line(times, pd.Series([20, 22, 100, 120]), "pchip", 3)
+        self.assertEqual(y[:y.index(None)], changed[:changed.index(None)])
+        _, bridged = meteogram_line(times, pd.Series([20, 22, 10, 12]), "pchip", 6)
+        self.assertNotIn(None, bridged)
+        self.assertEqual(meteogram_line(times, pd.Series([None] * 4), "pchip", 3), ([], []))
+
+    @patch("metos.dashboard.app.fetch_date_observations")
+    @patch("metos.dashboard.app.fetch_synop_observations")
+    def test_meteogram_keeps_source_and_pressure_lines_separate(self, fetch_synop, fetch_manual):
+        fetch_synop.return_value = pd.DataFrame([{
+            "icao_code": "HKNW", "wmo_station_id": "63742",
+            "observation_time_utc": "2026-12-04T12:15:00+00:00",
+            "temperature_c": 22.0, "dewpoint_c": 12.0, "wind_speed_kt": 4.0,
+            "pressure_hpa": 850.0, "sea_level_pressure_hpa": 1014.0,
+        }])
+        fetch_manual.return_value = pd.DataFrame([{
+            "icao_code": "HKNW", "obs_date": "2026-12-04", "obs_hour_utc": "1200",
+            "temp_dry_c": 24.0, "dewpoint_c": 14.0, "wind_speed_kt": 5.0,
+            "pressure_hpa": 1015.0, "cloud_oktas": 2,
+        }])
+        view = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0)
+        traces = view.children[1].children[1].figure.data
+        lines = {trace.name: list(trace.y) for trace in traces if getattr(trace, "mode", None) == "lines"}
+        self.assertEqual(lines["Imported SYNOP Station pressure · PCHIP"], [850.0])
+        self.assertEqual(lines["Imported SYNOP sea-level pressure · PCHIP"], [1014.0])
+        self.assertEqual(lines["Form 737 QNH · PCHIP"], [1015.0])
+
+    @patch("metos.dashboard.app.fetch_metar_observations")
+    def test_smoothing_controls_change_lines_without_changing_observations(self, fetch_metars):
+        records = []
+        for hour, temperature in ((12, 20.0), (13, 22.0), (19, 10.0), (20, 12.0)):
+            record = self.reports.iloc[1].to_dict()
+            record.update(
+                observation_time_utc=f"2026-12-04T{hour:02d}:05:00+00:00",
+                temperature_c=temperature,
+            )
+            records.append(record)
+        fetch_metars.return_value = pd.DataFrame(records)
+        for mode in ("pchip", "spline", "linear"):
+            with self.subTest(mode=mode):
+                view = render_main_section(
+                    "meteograms", "HKNW", "ALL", "2026-12-04", 0, "METAR", 0, 24,
+                    mode, 3,
+                )
+                figure = view.children[1].children[1].figure
+                self.assertEqual(list(figure.data[0].y), [20, 22, 10, 12])
+                line = next(t for t in figure.data if t.name.endswith(f"Temperature · {mode.upper()}"))
+                self.assertIn(None, line.y)
+                self.assertFalse(line.connectgaps)
+                self.assertEqual(line.line.shape, "spline" if mode == "spline" else None)
+                self.assertEqual(len(view.children[-1].children[1].data), 4)
+                self.assertEqual(view.children[0].children[0].children[1].children, "22.0° / 10.0 °C")
 
     @patch("metos.dashboard.app.fetch_metar_observations")
     @patch("metos.dashboard.app.fetch_date_observations")
@@ -449,6 +527,8 @@ class ObservationDashboardTests(unittest.TestCase):
         )
         self.assertEqual(find_component(layout, "station-selector").value, DEFAULT_STATION_ICAO)
         self.assertEqual(find_component(layout, "meteogram-hours").value, 24)
+        self.assertEqual(find_component(layout, "meteogram-smoothing").value, "pchip")
+        self.assertEqual(find_component(layout, "meteogram-max-gap").value, 3)
         self.assertEqual(find_component(layout, "observation-source").value, "SYNOP")
         station = next(item for item in FORM_737_STATIONS if item["icao"] == DEFAULT_STATION_ICAO)
         self.assertEqual(station["name"], "Dagoretti Corner")
