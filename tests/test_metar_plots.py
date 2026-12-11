@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pandas as pd
 
 from metos.dashboard.app import (
+    DASHBOARD_STATIONS,
     FORM_737_STATIONS,
     filter_station_dropdown,
     handle_data_entry,
@@ -406,13 +407,32 @@ class ObservationDashboardTests(unittest.TestCase):
         self.assertEqual(feedback, "")
 
     def test_region_change_updates_invalid_station_selection(self):
-        options, selected = filter_station_dropdown("COASTAL", "HKNW")
+        options, selected = filter_station_dropdown("COASTAL", 0, "HKNW")
         self.assertEqual(selected, options[0]["value"])
 
     def test_national_synoptic_stations_are_selectable_by_wmo_id(self):
-        options, selected = filter_station_dropdown("NATIONAL SYNOPTIC", "63686")
+        options, selected = filter_station_dropdown("NATIONAL SYNOPTIC", 0, "63686")
         self.assertIn({"label": "Eldoret (Kapsoya) (63686)", "value": "63686"}, options)
         self.assertEqual(selected, "63686")
+
+    @patch("metos.dashboard.app.fetch_wis2_station_status")
+    def test_recent_wis2_stations_are_promoted_without_removing_catalogue(self, status):
+        now = datetime.now(UTC)
+        status.return_value = [
+            ("63741", "HKNC", now.isoformat(), now.isoformat()),
+            ("63742", "HKNW", "2020-01-01T00:00:00+00:00", now.isoformat()),
+        ]
+        options, selected = filter_station_dropdown(
+            "HIGHLANDS & NAIROBI", 1, "HKNC",
+        )
+        self.assertEqual(options[0]["value"], "HKNC")
+        self.assertIn("WIS2", options[0]["label"])
+        self.assertNotIn("WIS2", next(option["label"] for option in options
+                                      if option["value"] == "HKNW"))
+        self.assertEqual(len(options), sum(
+            station["region"] == "HIGHLANDS & NAIROBI" for station in DASHBOARD_STATIONS
+        ))
+        self.assertEqual(selected, "HKNC")
 
     def test_signup_and_dagoretti_are_the_login_defaults(self):
         layout = dashboard_app.layout

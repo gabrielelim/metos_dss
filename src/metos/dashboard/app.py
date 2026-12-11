@@ -55,6 +55,9 @@ from metos.ingestion.hydromet_observations import (
     list_stations as list_hydromet_stations,
 )
 from metos.ingestion.hydromet_observations import (
+    recent_station_activity as recent_hydromet_station_activity,
+)
+from metos.ingestion.hydromet_observations import (
     save_observation as save_hydromet_observation,
 )
 from metos.ingestion import wis2_pending, wis2_synop
@@ -1094,6 +1097,33 @@ def parse_hydromet_station(value):
 
 
 @app.callback(
+    Output("hydromet-station", "options"),
+    Output("hydromet-station", "value"),
+    Input("active-nav-store", "data"),
+    Input("observation-refresh", "n_intervals"),
+    State("hydromet-station", "value"),
+)
+def update_hydromet_station_dropdown(active_nav, _refresh, selected_station):
+    if active_nav != "hydromet":
+        return dash.no_update, dash.no_update
+    stations = list_hydromet_stations()
+    activity = recent_hydromet_station_activity()
+    stations.sort(key=lambda station: (station[0], station[1]) not in activity)
+    options = []
+    for source, station_id, name in stations:
+        label = f"{name} ({'rainfall CSV' if source == 'rainfall_csv' else station_id})"
+        observed = activity.get((source, station_id))
+        if observed:
+            label += f" · updated {observed}"
+        options.append({"label": label, "value": json.dumps([source, station_id])})
+    values = {option["value"] for option in options}
+    value = selected_station if selected_station in values else (
+        options[0]["value"] if options else None
+    )
+    return options, value
+
+
+@app.callback(
     Output("hydromet-measurements", "children"),
     Input("hydromet-station", "value"),
     Input("date-picker", "date"),
@@ -1428,15 +1458,33 @@ def handle_synop_entry(
     Output("station-selector", "options"),
     Output("station-selector", "value"),
     Input("region-filter", "value"),
+    Input("observation-refresh", "n_intervals"),
     State("station-selector", "value"),
 )
-def filter_station_dropdown(selected_region, selected_station):
-    options = [
-        {"label": f"{station['name']} ({station_identifier(station)})",
-         "value": station_identifier(station)}
+def filter_station_dropdown(selected_region, _refresh=0, selected_station=None):
+    activity = {}
+    try:
+        now = datetime.now(UTC)
+        cutoff = now - timedelta(hours=24)
+        for _wmo, icao, observed, _saved_at in fetch_wis2_station_status():
+            timestamp = datetime.fromisoformat(observed).astimezone(UTC)
+            if cutoff <= timestamp <= now:
+                activity[icao or _wmo] = timestamp
+    except (sqlite3.Error, psycopg2.Error, OSError, TypeError, ValueError):
+        app.logger.exception("Failed to refresh recent WIS2 station activity")
+    stations = [
+        station
         for station in DASHBOARD_STATIONS
         if selected_region == "ALL" or station["region"] == selected_region
     ]
+    stations.sort(key=lambda station: station_identifier(station) not in activity)
+    options = []
+    for station in stations:
+        identifier = station_identifier(station)
+        label = f"{station['name']} ({identifier})"
+        if identifier in activity:
+            label += f" · WIS2 {activity[identifier].strftime('%d %b %H:%M UTC')}"
+        options.append({"label": label, "value": identifier})
     values = {option["value"] for option in options}
     return options, selected_station if selected_station in values else options[0]["value"]
 
