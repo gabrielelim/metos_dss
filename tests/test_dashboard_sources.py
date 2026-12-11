@@ -37,6 +37,11 @@ class DashboardSourceTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
+        env = patch.dict("os.environ", {
+            "METOS_WIS2_PENDING_PATH": str(Path(self.directory.name) / "pending.db"),
+        })
+        env.start()
+        self.addCleanup(env.stop)
         self.path = Path(self.directory.name) / "observations.db"
 
     def connect(self):
@@ -223,29 +228,31 @@ class DashboardSourceTests(unittest.TestCase):
             self.assertEqual(update_wis2_watchdog(1), "")
 
     def test_background_watchdog_restarts_listener_when_status_is_missing_stale_or_failed(self):
+        now = datetime(2026, 12, 10, 10, 30, tzinfo=UTC)
         with patch("metos.dashboard.app.refresh_wis2_watchdog", return_value=None), \
              patch("metos.dashboard.app.start_wis2_listener") as start:
-            _check_wis2_watchdog()
+            _check_wis2_watchdog(now)
             start.assert_called_once_with()
 
         with patch("metos.dashboard.app.refresh_wis2_watchdog") as refresh, \
              patch("metos.dashboard.app.start_wis2_listener") as start:
             for state in ("stale", "failed"):
                 refresh.return_value = (state, "2026-12-10T10:00:00+00:00")
-                _check_wis2_watchdog()
+                _check_wis2_watchdog(now)
             self.assertEqual(start.call_count, 2)
 
             refresh.return_value = ("listening", "2026-12-10T10:00:00+00:00")
-            _check_wis2_watchdog()
+            _check_wis2_watchdog(now)
             self.assertEqual(start.call_count, 2)
 
     def test_background_watchdog_retries_finished_runs_only_when_no_recent_save_exists(self):
+        now = datetime(2026, 12, 10, 10, 30, tzinfo=UTC)
         with patch(
             "metos.dashboard.app.refresh_wis2_watchdog",
             return_value=("finished", "2026-12-10T10:00:00+00:00"),
         ), patch("metos.dashboard.app.wis2_synop.save_status_is_stale", return_value=True), \
              patch("metos.dashboard.app.start_wis2_listener") as start:
-            _check_wis2_watchdog()
+            _check_wis2_watchdog(now)
             start.assert_called_once_with()
 
         with patch(
@@ -253,8 +260,14 @@ class DashboardSourceTests(unittest.TestCase):
             return_value=("finished", "2026-12-10T10:00:00+00:00"),
         ), patch("metos.dashboard.app.wis2_synop.save_status_is_stale", return_value=False), \
              patch("metos.dashboard.app.start_wis2_listener") as start:
-            _check_wis2_watchdog()
+            _check_wis2_watchdog(now)
             start.assert_not_called()
+
+    def test_background_watchdog_retries_pending_reports(self):
+        with patch("metos.dashboard.app.wis2_pending.retry") as retry, \
+             patch("metos.dashboard.app.refresh_wis2_watchdog", return_value=("listening", "")):
+            _check_wis2_watchdog(datetime(2026, 12, 10, 10, 30, tzinfo=UTC))
+        retry.assert_called_once()
 
     def test_background_watchdog_starts_listener_at_listed_synoptic_hours_utc(self):
         for hour in (0, 3, 6, 9, 12, 15, 18):
