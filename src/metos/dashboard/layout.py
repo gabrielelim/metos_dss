@@ -478,6 +478,47 @@ def build_layout(app):
                                         ],
                                     ),
                                     html.Div(
+                                        id="meteogram-smoothing-control",
+                                        style={"width": "175px"},
+                                        children=[
+                                            html.Label(
+                                                "Meteogram smoothing",
+                                                style={"fontSize": "11px", "color": THEME["text_muted"]},
+                                            ),
+                                            dcc.Dropdown(
+                                                id="meteogram-smoothing",
+                                                options=[
+                                                    {"label": "PCHIP (30 min)", "value": "pchip"},
+                                                    {"label": "Plotly spline", "value": "spline"},
+                                                    {"label": "Linear", "value": "linear"},
+                                                ],
+                                                value="pchip",
+                                                clearable=False,
+                                                searchable=False,
+                                            ),
+                                        ],
+                                    ),
+                                    html.Div(
+                                        id="meteogram-gap-control",
+                                        style={"width": "175px"},
+                                        children=[
+                                            html.Label(
+                                                "Maximum gap to bridge",
+                                                style={"fontSize": "11px", "color": THEME["text_muted"]},
+                                            ),
+                                            dcc.Dropdown(
+                                                id="meteogram-max-gap",
+                                                options=[
+                                                    {"label": f"{hours} hours", "value": hours}
+                                                    for hours in range(1, 13)
+                                                ],
+                                                value=3,
+                                                clearable=False,
+                                                searchable=False,
+                                            ),
+                                        ],
+                                    ),
+                                    html.Div(
                                         style={"width": "140px"},
                                         children=[
                                             html.Label(

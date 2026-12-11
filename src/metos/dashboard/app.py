@@ -1491,10 +1491,14 @@ def filter_station_dropdown(selected_region, _refresh=0, selected_station=None):
 
 @app.callback(
     Output("meteogram-window-control", "style"),
+    Output("meteogram-smoothing-control", "style"),
+    Output("meteogram-gap-control", "style"),
     Input("active-nav-store", "data"),
 )
 def show_meteogram_window(active_nav):
-    return {"width": "140px"} if active_nav == "meteograms" else {"display": "none"}
+    if active_nav == "meteograms":
+        return {"width": "140px"}, {"width": "175px"}, {"width": "175px"}
+    return ({"display": "none"},) * 3
 
 
 def pending_wis2_reports(dates, icao=None, wmo=None):
@@ -1524,10 +1528,12 @@ def pending_wis2_reports(dates, icao=None, wmo=None):
     Input("observation-source", "value"),
     Input("observation-refresh", "n_intervals"),
     Input("meteogram-hours", "value"),
+    Input("meteogram-smoothing", "value"),
+    Input("meteogram-max-gap", "value"),
 )
 def render_main_section(
     active_nav, icao, selected_region, selected_date, _sync, source="SYNOP", _refresh=0,
-    meteogram_hours=24,
+    meteogram_hours=24, smooth_mode="pchip", max_gap_hours=3,
 ):
     if active_nav in ("technologist", "hydromet"):
         return None
@@ -1607,6 +1613,7 @@ def render_main_section(
     if active_nav in ("meteograms", "aviation"):
         view = render_observations(
             station, selected_date, source, reports, active_nav == "aviation", window,
+            smooth_mode, max_gap_hours,
         )
         if source != "METAR" and database_error:
             return html.Div([

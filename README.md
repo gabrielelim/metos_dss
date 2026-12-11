@@ -15,10 +15,13 @@ cards and table use the same window, including reports from preceding dates.
 The Observed values table shows the newest reports first and paginates after
 20 rows; its columns can be sorted.
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
-and pressure at each report's actual UTC time. Temperature, dewpoint and
-pressure traces are linearly connected across missing values for display only;
-no interpolated observations are added to the database or table. Wind speed is
-shown as grouped bars. Imported SYNOP and manual Form
+and pressure at each report's actual UTC time. Meteograms offers PCHIP
+(30-minute grid, the default), Plotly spline, and linear display lines.
+The maximum gap to bridge defaults to 3 hours and can be set from 1 to 12
+hours; longer gaps break the lines in all three modes. Actual reports remain
+visible as markers, and no interpolated observations are added to the database
+or table. Each source and pressure type is plotted separately. Aviation retains
+its linear display lines. Wind speed is shown as grouped bars. Imported SYNOP and manual Form
 737 observations remain separately identified in the SYNOP view; imported
 station pressure and sea-level pressure are not labelled as QNH. The station
 meteogram shows observed period extremes, paired temperature/dewpoint
