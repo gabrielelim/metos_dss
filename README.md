@@ -9,9 +9,11 @@ Corner (HKNC / WMO 63741) is the default station.
 Select a UTC date, region, station, and observation source (SYNOP by default,
 or METAR).
 The Meteograms period selector defaults to the last 24 hours and offers 6 to
-168 hours. For today's UTC date the window ends at the current time; for any
-other date it ends at midnight after the selected date. The chart, summary
-cards and table use the same window, including reports from preceding dates.
+168 hours, plus a last-24-observations option. That option uses the newest 24
+reports available in the preceding 7 days (or fewer when fewer are available).
+For today's UTC date the window ends at the current time; for any other date it
+ends at midnight after the selected date. The chart, summary cards and table
+use the same selected reports, including reports from preceding dates.
 The Observed values table shows the newest reports first and paginates after
 20 rows; its columns can be sorted.
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
