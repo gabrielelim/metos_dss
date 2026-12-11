@@ -3,7 +3,7 @@
 import csv
 import math
 import re
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 from metos.ingestion.storage import get_connection
 
@@ -85,6 +85,43 @@ def list_stations():
         cursor = conn.cursor()
         cursor.execute("SELECT source, station_id, name FROM hydromet_stations ORDER BY name, source")
         return cursor.fetchall()
+    finally:
+        conn.close()
+
+
+def recent_station_activity(days=7, *, now=None):
+    if days <= 0:
+        raise ValueError("Activity window must be positive")
+    now = now or datetime.now(UTC)
+    if now.utcoffset() is None:
+        raise ValueError("Activity timestamp must include a timezone")
+    now = now.astimezone(UTC)
+    since = now - timedelta(days=days)
+    conn, dialect = get_connection()
+    ph = "%s" if dialect == "postgres" else "?"
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            f"""SELECT station_source, station_id, MAX(observed)
+                FROM (
+                    SELECT station_source, station_id, observation_date AS observed
+                    FROM hydromet_rainfall
+                    WHERE observation_date >= {ph} AND observation_date <= {ph}
+                    UNION ALL
+                    SELECT station_source, station_id, observation_time_utc AS observed
+                    FROM hydromet_water_level
+                    WHERE observation_time_utc >= {ph} AND observation_time_utc <= {ph}
+                ) activity
+                GROUP BY station_source, station_id""",
+            (
+                since.date().isoformat(), now.date().isoformat(),
+                since.isoformat(), now.isoformat(),
+            ),
+        )
+        return {
+            (source, station_id): observed
+            for source, station_id, observed in cursor.fetchall()
+        }
     finally:
         conn.close()
 

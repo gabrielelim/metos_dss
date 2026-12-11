@@ -32,6 +32,11 @@ Hydromet weather-code monitor is illustrative, not measured precipitation;
 measured rainfall and water levels appear in a separate Hydromet tab. Climate
 Analysis remains illustrative. Observation views refresh every minute while
 the page is open.
+The station picker keeps the full catalogue and brings stations with WIS2
+observations from the last 24 hours to the top, with their latest observation
+time shown. The Hydromet station picker likewise keeps its full catalogue and
+brings stations with measured rainfall or water-level observations from the
+last 7 days to the top, showing the latest observation date or time.
 
 ## Hydromet station and basin database
 
