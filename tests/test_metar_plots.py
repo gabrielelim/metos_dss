@@ -236,6 +236,31 @@ class ObservationDashboardTests(unittest.TestCase):
         self.assertEqual(lines["Imported SYNOP sea-level pressure · PCHIP"], [1014.0])
         self.assertEqual(lines["Form 737 QNH · PCHIP"], [1015.0])
 
+    @patch("metos.dashboard.app.fetch_date_observations", return_value=pd.DataFrame())
+    @patch("metos.dashboard.app.fetch_synop_observations")
+    def test_synop_sources_share_auto_scaled_chart_with_distinct_smoothed_traces(
+        self, fetch_synop, _fetch_manual,
+    ):
+        records = []
+        for source, values in (("WIS2 BUFR", (20, 24)), ("Technologist SYNOP", (21, 23))):
+            for hour, temperature in zip((12, 14), values):
+                records.append({
+                    "icao_code": "HKNW", "wmo_station_id": "63742",
+                    "observation_time_utc": f"2026-12-04T{hour:02d}:00:00+00:00",
+                    "temperature_c": temperature, "source": source,
+                })
+        fetch_synop.return_value = pd.DataFrame(records)
+        view = render_main_section("meteograms", "HKNW", "ALL", "2026-12-04", 0)
+        figure = view.children[1].children[1].figure
+        traces = {trace.name: trace for trace in figure.data}
+        self.assertEqual(traces["WIS2 SYNOP Temperature"].marker.symbol, "circle")
+        self.assertEqual(traces["Technologist SYNOP Temperature"].marker.symbol, "diamond")
+        for label in ("WIS2 SYNOP", "Technologist SYNOP"):
+            self.assertEqual(len(traces[f"{label} Temperature · PCHIP"].y), 5)
+        self.assertEqual(traces["Technologist SYNOP Temperature · PCHIP"].line.dash, "dot")
+        self.assertIsNone(figure.layout.uirevision)
+        self.assertEqual(len(view.children[-1].children[1].data), 4)
+
     @patch("metos.dashboard.app.fetch_metar_observations")
     def test_smoothing_controls_change_lines_without_changing_observations(self, fetch_metars):
         records = []

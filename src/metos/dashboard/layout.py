@@ -327,6 +327,8 @@ def build_layout(app):
             dcc.Store(id="wis2-dismissed-detection", storage_type="local", data=0),
             dcc.Store(id="wis2-visible-detection", data=0),
             dcc.Interval(id="observation-refresh", interval=60_000, n_intervals=0),
+            dcc.Interval(id="wis2-notice-refresh", interval=5_000, n_intervals=0),
+            dcc.Interval(id="wis2-import-expiry", interval=120_000, n_intervals=0, disabled=True),
             html.Div(
                 style={
                     "width": "255px",
