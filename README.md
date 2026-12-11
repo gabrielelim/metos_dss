@@ -12,6 +12,8 @@ The Meteograms period selector defaults to the last 24 hours and offers 6 to
 168 hours. For today's UTC date the window ends at the current time; for any
 other date it ends at midnight after the selected date. The chart, summary
 cards and table use the same window, including reports from preceding dates.
+The Observed values table shows the newest reports first and paginates after
+20 rows; its columns can be sorted.
 Meteograms and Aviation show the selected source's temperature, dewpoint, wind
 and pressure at each report's actual UTC time. Temperature, dewpoint and
 pressure traces are linearly connected across missing values for display only;
@@ -215,10 +217,19 @@ standard WIGOS identifiers (`0-20000-0-<WMO number>`). Other identifiers and
 stations are not imported. Available reports depend on what providers publish.
 This is a live feed, not a historical backfill. Imported reports are shown in
 the SYNOP observation views and Forecasters Desk.
-WIS2 reports are labeled **WIS2 SYNOP**. For each observed station, the
-dashboard shows the observation time and the time it was saved to the database,
-refreshing every minute. A station appears only after its report is saved;
-listener failures and empty states are logged on the server, not displayed.
+WIS2 reports are labeled **WIS2 SYNOP**. Decoded reports awaiting a database
+write appear as **WIS2 SYNOP · pending save**, and are retried by the dashboard
+watchdog every 60 seconds. If the database cannot be read, the SYNOP view shows
+the cached pending reports and a warning; saved reports are unavailable until
+the database recovers. The station save-status list shows only committed reports.
+Decoded reports are queued in `data/wis2_pending.db` before acknowledgement;
+set `METOS_WIS2_PENDING_PATH` to place this SQLite cache on persistent local
+storage. The dashboard and its listener must use the same path. It survives
+process restarts only if that storage survives, and is not shared across hosts.
+Unsaved entries remain until saved or superseded by a protected technologist
+report, so monitor available disk space. A crash
+after a database commit but before queue removal can produce a repeated detection
+alert on retry.
 After a dashboard page opens, the asynchronous
 watchdog starts a five-minute background listener if no listener status exists,
 the listener has failed, or no WIS2 observation has been saved for five
@@ -228,8 +239,9 @@ minutes. In addition, it starts a listener at 00:00, 03:00, 06:00, 09:00,
 60 seconds, so scheduled starts may occur up to a minute after the listed
 time. Signed-in
 technologists and hydrologists can also use **Run WIS2 import now** to start a
-listener immediately. New observations are saved as received and displayed on
-the dashboard's next 60-second refresh. No GitHub token or Actions workflow is
+listener immediately. New observations are displayed on the dashboard's next
+60-second refresh. The watchdog retries pending entries after a dashboard page
+has started it. No GitHub token or Actions workflow is
 required for WIS2.
 
 Run a single dashboard server process/worker so its in-process lock prevents

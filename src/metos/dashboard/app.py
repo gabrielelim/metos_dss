@@ -57,7 +57,7 @@ from metos.ingestion.hydromet_observations import (
 from metos.ingestion.hydromet_observations import (
     save_observation as save_hydromet_observation,
 )
-from metos.ingestion import wis2_synop
+from metos.ingestion import wis2_pending, wis2_synop
 from metos.ingestion.observation_time import infer_observation_time_utc
 from metos.ingestion.stations import (
     DASHBOARD_STATIONS,
@@ -159,6 +159,7 @@ def _synoptic_check_slot(now, last_check):
 
 def _check_wis2_watchdog(now=None, last_check=None):
     now = now or datetime.now(UTC)
+    wis2_pending.retry(wis2_synop.save_records)
     scheduled_slot = _synoptic_check_slot(now, last_check)
     status = refresh_wis2_watchdog()
     if (
@@ -287,7 +288,7 @@ def request_wis2_import(clicks, sync_count):
         app.logger.exception("Failed to start a WIS2 listener")
         return "", dash.no_update
     message = "WIS2 listener started." if started else "A WIS2 listener is already running."
-    message += " New observations are saved as received and appear automatically within 60 seconds."
+    message += " New observations appear within 60 seconds, marked pending until saved."
     return (
         message,
         (sync_count or 0) + 1,
@@ -1448,6 +1449,23 @@ def show_meteogram_window(active_nav):
     return {"width": "140px"} if active_nav == "meteograms" else {"display": "none"}
 
 
+def pending_wis2_reports(dates, icao=None, wmo=None):
+    columns = [
+        "wmo_station_id", "icao_code", "observation_time_utc", "temperature_c", "dewpoint_c",
+        "wind_direction_deg", "wind_speed_kt", "pressure_hpa", "sea_level_pressure_hpa",
+        "cloud_amount", "present_weather", "precipitation_mm", "raw_synop", "source",
+    ]
+    records = []
+    for _, _, _, _, record in wis2_pending.pending_records():
+        observed = datetime.fromisoformat(record[2]).astimezone(UTC)
+        if observed.date().isoformat() not in dates:
+            continue
+        if icao and record[0] != wmo and record[1] != icao:
+            continue
+        records.append((*record[:-1], "WIS2 pending"))
+    return pd.DataFrame(records, columns=columns)
+
+
 @app.callback(
     Output("main-section-view", "children"),
     Input("active-nav-store", "data"),
@@ -1495,18 +1513,43 @@ def render_main_section(
         manual = pd.DataFrame()
     else:
         wmo = station_wmo_id(station)
-        imported = pd.concat(
-            [
-                fetch_synop_observations(
-                    date, None if all_stations else icao, None if all_stations else wmo,
+        pending = pending_wis2_reports(
+            dates, None if all_stations else icao, None if all_stations else wmo,
+        )
+        database_error = False
+        try:
+            imported = pd.concat(
+                [
+                    fetch_synop_observations(
+                        date, None if all_stations else icao, None if all_stations else wmo,
+                    )
+                    for date in dates
+                ],
+                ignore_index=True,
+            )
+            manual = pd.concat(
+                [fetch_date_observations(date) for date in dates], ignore_index=True,
+            )
+        except (sqlite3.Error, psycopg2.Error, pd.errors.DatabaseError, OSError):
+            app.logger.exception("Unable to load saved SYNOP observations")
+            imported, manual = pd.DataFrame(), pd.DataFrame()
+            database_error = True
+        if not pending.empty:
+            if not imported.empty:
+                cached_keys = set(zip(
+                    pending["wmo_station_id"],
+                    pd.to_datetime(pending["observation_time_utc"], utc=True),
+                ))
+                keys = pd.Series(
+                    list(zip(imported["wmo_station_id"],
+                             pd.to_datetime(imported["observation_time_utc"], utc=True))),
+                    index=imported.index,
                 )
-                for date in dates
-            ],
-            ignore_index=True,
-        )
-        manual = pd.concat(
-            [fetch_date_observations(date) for date in dates], ignore_index=True,
-        )
+                imported = imported.loc[
+                    ~(imported["source"].isin(["WIS2 BUFR", "WIS2 FM-12"])
+                      & keys.isin(cached_keys))
+                ]
+            imported = pd.concat([imported, pending], ignore_index=True)
         if not all_stations and not manual.empty:
             manual = manual[manual["icao_code"] == icao]
     reports = prepare_observations(source, imported, manual, DASHBOARD_STATIONS)
@@ -1514,11 +1557,25 @@ def render_main_section(
         times = reports["observation_time_utc"]
         reports = reports[(times >= window[0]) & (times < window[1])]
     if active_nav in ("meteograms", "aviation"):
-        return render_observations(
+        view = render_observations(
             station, selected_date, source, reports, active_nav == "aviation", window,
         )
+        if source != "METAR" and database_error:
+            return html.Div([
+                html.P("Saved observations unavailable: database error. Showing cached pending reports.",
+                       role="alert"),
+                view,
+            ])
+        return view
     if active_nav == "forecasters":
-        return render_forecasters(station, selected_region, selected_date, source, reports)
+        view = render_forecasters(station, selected_region, selected_date, source, reports)
+        if source != "METAR" and database_error:
+            return html.Div([
+                html.P("Saved observations unavailable: database error. Showing cached pending reports.",
+                       role="alert"),
+                view,
+            ])
+        return view
     return render_climate(station)
 
 

@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import eccodes
 
-from metos.ingestion import storage, wis2_synop
+from metos.ingestion import storage, wis2_pending, wis2_synop
 from metos.ingestion.stations import FORM_737_STATIONS
 
 
@@ -52,6 +52,70 @@ def bufr_fixture(compressed, station_numbers=(740, 741, 351)):
 
 
 class Wis2SynopTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = patch.dict("os.environ", {"METOS_WIS2_PENDING_PATH": str(Path(directory.name) / "pending.db")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_pending_queue_survives_failed_save_and_preserves_newer_updates(self):
+        record = wis2_synop.decode_bufr(bufr_fixture(False))[0]
+        wis2_pending.enqueue([record], record_detections=True)
+        def fail_save(_records, *, record_detections):
+            raise sqlite3.OperationalError("database unavailable")
+        with self.assertRaises(wis2_pending.PendingSaveError):
+            wis2_pending.retry(fail_save)
+        self.assertEqual(wis2_pending.pending_records()[0][-1], record)
+
+        replacement = list(record)
+        replacement[3] = 27.0
+        def save_while_updated(_records, *, record_detections):
+            self.assertTrue(record_detections)
+            wis2_pending.enqueue([tuple(replacement)], record_detections=True)
+            return 1
+        wis2_pending.retry(save_while_updated)
+        self.assertEqual(wis2_pending.pending_records()[0][-1], tuple(replacement))
+        wis2_pending.retry(lambda records, *, record_detections: len(records))
+        self.assertEqual(wis2_pending.pending_records(), [])
+
+    def test_listener_acknowledges_durable_queue_when_save_is_delayed(self):
+        record = wis2_synop.decode_bufr(bufr_fixture(False))[0]
+        client = MagicMock()
+        client.ack.return_value = wis2_synop.mqtt.MQTT_ERR_SUCCESS
+        message = SimpleNamespace(payload=b"notification", qos=1, mid=1, topic="test")
+        def loop(timeout):
+            client.on_subscribe(client, None, 1, [MagicMock(is_failure=False)], None)
+            client.on_message(client, None, message)
+            return wis2_synop.mqtt.MQTT_ERR_SUCCESS
+        client.loop.side_effect = loop
+        with patch.object(wis2_synop.mqtt, "Client", return_value=client), \
+             patch.object(wis2_synop.time, "monotonic", side_effect=[0, 0, 0, 301]), \
+             patch.object(wis2_synop, "notification_source", return_value=("bufr", b"x", None, None)), \
+             patch.object(wis2_synop, "decode_notification_data", return_value=[record]), \
+             patch.object(wis2_synop, "save_records", side_effect=sqlite3.OperationalError("offline")):
+            wis2_synop.run("broker", wis2_synop.DEFAULT_CACHE_HOST, "client", duration_seconds=300)
+        client.ack.assert_called_once_with(1, 1)
+        self.assertEqual(wis2_pending.pending_records()[0][-1], record)
+
+    def test_listener_does_not_acknowledge_when_cache_write_fails(self):
+        record = wis2_synop.decode_bufr(bufr_fixture(False))[0]
+        client = MagicMock()
+        message = SimpleNamespace(payload=b"notification", qos=1, mid=1, topic="test")
+        def loop(timeout):
+            client.on_subscribe(client, None, 1, [MagicMock(is_failure=False)], None)
+            client.on_message(client, None, message)
+            return wis2_synop.mqtt.MQTT_ERR_SUCCESS
+        client.loop.side_effect = loop
+        with patch.object(wis2_synop.mqtt, "Client", return_value=client), \
+             patch.object(wis2_synop.time, "monotonic", side_effect=[0, 0, 0]), \
+             patch.object(wis2_synop, "notification_source", return_value=("bufr", b"x", None, None)), \
+             patch.object(wis2_synop, "decode_notification_data", return_value=[record]), \
+             patch.object(wis2_pending, "enqueue", side_effect=sqlite3.OperationalError("disk full")):
+            with self.assertRaises(sqlite3.OperationalError):
+                wis2_synop.run("broker", wis2_synop.DEFAULT_CACHE_HOST, "client", duration_seconds=300)
+        client.ack.assert_not_called()
+
     @patch.object(wis2_synop, "fetch_wis2_save_status")
     def test_save_status_staleness_controls_automatic_listener_retry(self, fetch_status):
         now = datetime(2026, 12, 10, 12, 0, tzinfo=UTC)

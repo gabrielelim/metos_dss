@@ -130,7 +130,9 @@ def render_observations(station, selected_date, source, reports, aviation=False,
         return f"{value:.1f}{suffix}" if pd.notna(value) else "—"
 
     rows = []
-    for _, record in reports.iterrows():
+    for _, record in reports.sort_values(
+        "observation_time_utc", ascending=False, kind="stable"
+    ).iterrows():
         pressure = number(record["pressure_hpa"])
         rows.append(
             {
@@ -158,6 +160,7 @@ def render_observations(station, selected_date, source, reports, aviation=False,
         data=rows,
         page_action="native",
         page_size=20,
+        sort_action="native",
         style_table={"overflowX": "auto"},
         style_cell={"fontSize": "11px", "padding": "6px 10px", "textAlign": "left"},
     )
@@ -287,7 +290,7 @@ def render_observations(station, selected_date, source, reports, aviation=False,
             html.Div(
                 style={**CARD_STYLE, "marginTop": "16px"},
                 children=[
-                    html.H4("Observed values"),
+                    html.H4("Observed values · newest first by default"),
                     table,
                 ],
             ),

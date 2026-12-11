@@ -20,8 +20,9 @@ from metos.dashboard.app import (
 from metos.dashboard.app import (
     app as dashboard_app,
 )
+from metos.ingestion import wis2_pending, wis2_synop
 from metos.ingestion.stations import DEFAULT_STATION_ICAO
-from metos.ingestion.storage import METAR_TABLE_SQL
+from metos.ingestion.storage import METAR_TABLE_SQL, SYNOP_TABLE_SQL, save_observation
 
 
 def find_component(component, component_id):
@@ -40,6 +41,11 @@ def find_component(component, component_id):
 
 class ObservationDashboardTests(unittest.TestCase):
     def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        env = patch.dict("os.environ", {"METOS_WIS2_PENDING_PATH": str(Path(directory.name) / "pending.db")})
+        env.start()
+        self.addCleanup(env.stop)
         self.station = next(item for item in FORM_737_STATIONS if item["icao"] == "HKNW")
         self.reports = pd.DataFrame([
             {
@@ -120,8 +126,8 @@ class ObservationDashboardTests(unittest.TestCase):
                          ["2026-12-03", "2026-12-04"])
         rows = component.children[-1].children[1].data
         self.assertEqual([row["UTC"] for row in rows], [
-            "2026-12-03 12:00", "2026-12-03 12:15",
-            "2026-12-04 12:00", "2026-12-04 12:15",
+            "2026-12-04 12:15", "2026-12-04 12:00",
+            "2026-12-03 12:15", "2026-12-03 12:00",
         ])
         self.assertEqual({row["Source"] for row in rows}, {"Form 737", "Imported SYNOP"})
 
@@ -170,12 +176,89 @@ class ObservationDashboardTests(unittest.TestCase):
         fetch_synop.assert_called_once_with("2026-12-04", "HKNW", "63742")
         fetch_metars.assert_not_called()
         rows = component.children[-1].children[1].data
-        self.assertEqual([row["Source"] for row in rows], ["Form 737", "Imported SYNOP"])
-        self.assertEqual(rows[0]["QNH hPa"], "1015.0")
-        self.assertEqual(rows[1]["QNH hPa"], "—")
-        self.assertEqual(rows[1]["Station pressure hPa"], "850.0")
-        self.assertEqual(rows[1]["Sea-level pressure hPa"], "1014.0")
-        self.assertEqual(rows[1]["Dewpoint °C"], "12.0")
+        self.assertEqual([row["Source"] for row in rows], ["Imported SYNOP", "Form 737"])
+        self.assertEqual(rows[1]["QNH hPa"], "1015.0")
+        self.assertEqual(rows[0]["QNH hPa"], "—")
+        self.assertEqual(rows[0]["Station pressure hPa"], "850.0")
+        self.assertEqual(rows[0]["Sea-level pressure hPa"], "1014.0")
+        self.assertEqual(rows[0]["Dewpoint °C"], "12.0")
+
+    @patch("metos.dashboard.app.datetime")
+    def test_saved_0500_reports_appear_on_first_page(self, clock):
+        clock.now.return_value = datetime(2026, 12, 10, 5, 55, tzinfo=UTC)
+        clock.fromisoformat.side_effect = datetime.fromisoformat
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "observations.sqlite"
+            with patch("metos.ingestion.storage.get_connection",
+                       side_effect=lambda: (sqlite3.connect(path), "sqlite")):
+                for day, hours in (("2026-12-09", range(6, 24)), ("2026-12-10", range(6))):
+                    for hour in hours:
+                        save_observation({
+                            "obs_date": day, "obs_hour_utc": f"{hour:02d}00",
+                            "icao_code": "HKNW", "temp_dry_c": hour,
+                        })
+                with sqlite3.connect(path) as conn:
+                    conn.execute(SYNOP_TABLE_SQL)
+                    conn.execute(
+                        """INSERT INTO kmd_synop_obs
+                           (wmo_station_id, icao_code, observation_time_utc, temperature_c, source)
+                           VALUES (?, ?, ?, ?, ?)""",
+                        ("63742", "HKNW", "2026-12-10T05:00:00+00:00", 15, "WIS2 BUFR"),
+                    )
+                component = render_main_section(
+                    "meteograms", "HKNW", "ALL", "2026-12-10", 1, "SYNOP",
+                )
+            table = component.children[-1].children[1]
+            self.assertEqual(len(table.data), 25)
+            self.assertEqual(table.page_size, 20)
+            self.assertEqual(
+                [(row["UTC"], row["Source"], row["Temperature °C"]) for row in table.data[:2]],
+                [("2026-12-10 05:00", "Form 737", "5.0"),
+                 ("2026-12-10 05:00", "WIS2 SYNOP", "15.0")],
+            )
+            trace = component.children[1].children[1].figure.data[0]
+            self.assertLess(trace.x[0], trace.x[-1])
+
+    @patch("metos.dashboard.app.datetime")
+    def test_pending_report_is_visible_until_database_retry_succeeds(self, clock):
+        clock.now.return_value = datetime(2026, 12, 10, 5, 55, tzinfo=UTC)
+        clock.fromisoformat.side_effect = datetime.fromisoformat
+        record = (
+            "63742", "HKNW", "2026-12-10T05:00:00+00:00", 21, 14, 90, 8,
+            900, 1012, None, None, None, None, "WIS2 BUFR",
+        )
+        wis2_pending.enqueue([record], record_detections=True)
+        with patch("metos.dashboard.app.fetch_synop_observations",
+                   side_effect=sqlite3.OperationalError("database unavailable")):
+            component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-10", 0)
+        self.assertIn("database error", component.children[0].children)
+        row = component.children[1].children[-1].children[1].data[0]
+        self.assertEqual((row["UTC"], row["Source"], row["Temperature °C"]),
+                         ("2026-12-10 05:00", "WIS2 SYNOP · pending save", "21.0"))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "observations.db"
+            connect = lambda: (sqlite3.connect(path), "sqlite")
+            with sqlite3.connect(path) as conn:
+                conn.execute(SYNOP_TABLE_SQL)
+                conn.execute(
+                    """INSERT INTO kmd_synop_obs
+                       (wmo_station_id, icao_code, observation_time_utc, temperature_c, source)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    ("63742", "HKNW", "2026-12-10T05:00:00+00:00", 18, "WIS2 BUFR"),
+                )
+            with patch("metos.ingestion.storage.get_connection", side_effect=connect), \
+                 patch("metos.ingestion.wis2_synop.get_connection", side_effect=connect):
+                component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-10", 0)
+                rows = component.children[-1].children[1].data
+                self.assertEqual([(row["Source"], row["Temperature °C"]) for row in rows],
+                                 [("WIS2 SYNOP · pending save", "21.0")])
+                wis2_pending.retry(wis2_synop.save_records)
+                component = render_main_section("meteograms", "HKNW", "ALL", "2026-12-10", 1)
+            self.assertEqual(wis2_pending.pending_records(), [])
+            rows = component.children[-1].children[1].data
+            self.assertEqual([(row["UTC"], row["Source"]) for row in rows],
+                             [("2026-12-10 05:00", "WIS2 SYNOP")])
 
     def test_metar_data_can_be_rendered_from_database(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -38,6 +38,9 @@ def prepare_observations(source, imported, manual, stations):
             imported.loc[imported["source"] == "Technologist SYNOP", "display_source"] = (
                 "Technologist SYNOP"
             )
+            imported.loc[imported["source"] == "WIS2 pending", "display_source"] = (
+                "WIS2 SYNOP · pending save"
+            )
         imported["pressure_kind"] = "Station pressure"
         imported["raw_report"] = imported.get("raw_synop")
         manual = manual.rename(columns={
@@ -57,7 +60,7 @@ def prepare_observations(source, imported, manual, stations):
             and "source" in manual.columns
         ):
             imported_wis2 = imported[
-                imported["source"].isin(["WIS2 BUFR", "WIS2 FM-12"])
+                imported["source"].isin(["WIS2 BUFR", "WIS2 FM-12", "WIS2 pending"])
             ]
             if not imported_wis2.empty:
                 imported_keys = set(zip(

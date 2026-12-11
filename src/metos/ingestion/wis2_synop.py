@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 import eccodes
 import paho.mqtt.client as mqtt
 
+from metos.ingestion import wis2_pending
 from metos.ingestion.stations import DASHBOARD_STATIONS, FORM_737_STATIONS, WIS2_SYNOPTIC_STATIONS
 from metos.ingestion.storage import (
     SYNOP_TABLE_SQL,
@@ -457,9 +458,15 @@ def run(broker, cache_host, client_id, duration_seconds=None, *, watchdog=False)
                 if url:
                     data = download(url)
                 records = decode_notification_data(kind, data, timestamp)
-                saved = save_records(records, record_detections=True) if watchdog else save_records(records)
+                wis2_pending.enqueue(records, record_detections=watchdog)
+                try:
+                    saved = wis2_pending.retry(save_records)
+                except wis2_pending.PendingSaveError:
+                    LOG.exception("WIS2 observations queued pending database save")
+                    saved = 0
                 if records:
-                    LOG.info("Received %d station observations; saved %d (existing technologist reports are preserved)",
+                    LOG.info("Received %d station observations; saved %d queued observations "
+                             "(existing technologist reports are preserved)",
                              len(records), saved)
             if message.qos:
                 result = client.ack(message.mid, message.qos)
