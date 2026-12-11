@@ -80,6 +80,9 @@ def render_observations(
     )
     for label, group in reports.groupby("display_source", sort=False):
         x = group["observation_time_utc"].tolist()
+        manual_source = label in {"Form 737", "Technologist SYNOP"}
+        dash_style = "dot" if manual_source else "solid"
+        marker_symbol = "diamond" if manual_source else "circle"
         for field, name, color in (
             ("temperature_c", "Temperature", THEME["swiss_red"]),
             ("dewpoint_c", "Dewpoint", "#16a34a"),
@@ -91,7 +94,8 @@ def render_observations(
                     name=f"{label} {name}",
                     mode="lines+markers" if aviation else "markers",
                     connectgaps=aviation,
-                    line={"color": color, "dash": "dot" if label == "Form 737" else "solid"},
+                    line={"color": color, "dash": dash_style},
+                    marker={"symbol": marker_symbol},
                     legendgroup=label,
                 ),
                 row=1,
@@ -104,7 +108,7 @@ def render_observations(
                 name=f"{label} wind",
                 legendgroup=label,
                 offsetgroup=label,
-                marker_color=THEME["aviation_blue"] if label == "Form 737" else THEME["teal"],
+                marker_color=THEME["aviation_blue"] if manual_source else THEME["teal"],
             ),
             row=2,
             col=1,
@@ -116,7 +120,8 @@ def render_observations(
                 name=f"{label} {group['pressure_kind'].iloc[0]}",
                 mode="lines+markers" if aviation else "markers",
                 connectgaps=aviation,
-                marker={"color": "#8b5cf6"} if not aviation else None,
+                marker=({"symbol": marker_symbol} if aviation else
+                        {"color": "#8b5cf6", "symbol": marker_symbol}),
                 legendgroup=label,
             ),
             row=3,
@@ -130,7 +135,8 @@ def render_observations(
                     name=f"{label} sea-level pressure",
                     mode="lines+markers" if aviation else "markers",
                     connectgaps=aviation,
-                    marker={"color": THEME["aviation_blue"]} if not aviation else None,
+                    marker=({"symbol": marker_symbol} if aviation else
+                            {"color": THEME["aviation_blue"], "symbol": marker_symbol}),
                     legendgroup=label,
                 ),
                 row=3,
@@ -148,7 +154,7 @@ def render_observations(
                 )
                 if not line_x:
                     continue
-                line = {"color": color, "dash": "dot" if label == "Form 737" else "solid"}
+                line = {"color": color, "dash": dash_style}
                 if smooth_mode == "spline":
                     line.update(shape="spline", smoothing=0.85)
                 figure.add_trace(
@@ -178,7 +184,7 @@ def render_observations(
         barmode="group",
         hovermode="x unified",
         margin={"l": 45, "r": 20, "t": 55, "b": 45},
-        uirevision=f"{source}-{identifier}-{selected_date}-{window}",
+        autosize=True,
     )
     day_start = datetime.fromisoformat(selected_date).replace(tzinfo=timezone.utc)
     figure.update_xaxes(range=list(window) if window else [day_start, day_start + timedelta(days=1)])
@@ -342,7 +348,7 @@ def render_observations(
                 style=CARD_STYLE,
                 children=[
                     html.H4(f"{heading} · {title}"),
-                    dcc.Graph(figure=figure),
+                    dcc.Graph(figure=figure, responsive=True),
                 ],
             ),
             html.Div(

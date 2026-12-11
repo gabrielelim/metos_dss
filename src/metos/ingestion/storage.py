@@ -476,7 +476,7 @@ def refresh_wis2_watchdog(max_save_age_minutes=5, *, now=None):
         conn.close()
 
 
-def fetch_wis2_detections(after_id, limit=50):
+def fetch_wis2_detections(after_id, limit=50, since=None):
     """Return the next page of detections after a viewer's dismissed cursor."""
     conn, dialect = get_connection()
     try:
@@ -484,13 +484,23 @@ def fetch_wis2_detections(after_id, limit=50):
             return []
         ph = "%s" if dialect == "postgres" else "?"
         cursor = conn.cursor()
+        if since is None:
+            cursor.execute(
+                f"""SELECT id, detected_at_utc, wmo_station_id, icao_code,
+                           observation_time_utc, source
+                    FROM wis2_detections WHERE id > {ph} ORDER BY id LIMIT {ph}""",
+                (after_id, limit),
+            )
+            return cursor.fetchall()
         cursor.execute(
             f"""SELECT id, detected_at_utc, wmo_station_id, icao_code,
                        observation_time_utc, source
-                FROM wis2_detections WHERE id > {ph} ORDER BY id LIMIT {ph}""",
-            (after_id, limit),
+                FROM wis2_detections
+                WHERE id > {ph} AND detected_at_utc > {ph}
+                ORDER BY id DESC LIMIT {ph}""",
+            (after_id, since.isoformat(), limit),
         )
-        return cursor.fetchall()
+        return list(reversed(cursor.fetchall()))
     finally:
         conn.close()
 

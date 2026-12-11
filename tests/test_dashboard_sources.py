@@ -1,7 +1,7 @@
 import sqlite3
 import tempfile
 import unittest
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -23,9 +23,11 @@ from metos.dashboard.app import (
 from metos.dashboard.observations import prepare_observations
 from metos.ingestion.storage import (
     SYNOP_TABLE_SQL,
+    WIS2_DETECTIONS_TABLE_SQL,
     fetch_date_observations,
     fetch_metar_observations,
     fetch_synop_observations,
+    fetch_wis2_detections,
     init_db,
     parse_raw_metar,
     save_observation,
@@ -48,19 +50,28 @@ class DashboardSourceTests(unittest.TestCase):
         return sqlite3.connect(self.path), "sqlite"
 
     def test_wis2_import_button_requires_server_session_and_refreshes_on_success(self):
-        with patch("metos.dashboard.app.has_request_context", return_value=False), \
+        with patch("metos.dashboard.app.ctx") as context, \
+             patch("metos.dashboard.app.has_request_context", return_value=False), \
              patch("metos.dashboard.app.start_wis2_listener") as start:
-            message, revision = request_wis2_import(1, 4)
+            context.triggered_id = "wis2-import-button"
+            message, revision, disabled, ticks = request_wis2_import(1, 0, 4)
         self.assertIn("Sign in", message)
         self.assertIs(revision, dash.no_update)
+        self.assertEqual((disabled, ticks), (False, 0))
         start.assert_not_called()
 
-        with patch("metos.dashboard.app.has_request_context", return_value=True), \
+        with patch("metos.dashboard.app.ctx") as context, \
+             patch("metos.dashboard.app.has_request_context", return_value=True), \
              patch("metos.dashboard.app.server_session", {"role": "technologist"}), \
              patch("metos.dashboard.app.start_wis2_listener", return_value=True) as start:
-            message, revision = request_wis2_import(1, 4)
+            context.triggered_id = "wis2-import-button"
+            message, revision, disabled, ticks = request_wis2_import(1, 0, 4)
+            context.triggered_id = "wis2-import-expiry"
+            expired = request_wis2_import(1, 1, revision)
         self.assertIn("listener started", message)
         self.assertEqual(revision, 5)
+        self.assertEqual((disabled, ticks), (False, 0))
+        self.assertEqual(expired, ("", dash.no_update, True, dash.no_update))
         start.assert_called_once_with()
 
     def test_import_converts_iem_pressure_and_visibility(self):
@@ -208,15 +219,14 @@ class DashboardSourceTests(unittest.TestCase):
 
     def test_wis2_status_lists_observed_stations_and_hides_errors(self):
         with patch("metos.dashboard.app.fetch_wis2_station_status", return_value=[]):
-            self.assertEqual(update_wis2_save_status(0), [])
-        rows = [("63740", "HKNA", "2026-12-05T12:00:00+00:00", "2026-12-05T12:05:00+00:00")]
+            self.assertEqual(update_wis2_save_status(0), "")
+        now = datetime.now(UTC)
+        rows = [
+            ("63740", "HKNA", "", (now - timedelta(seconds=119)).isoformat()),
+            ("63741", "HKNC", "", (now - timedelta(seconds=121)).isoformat()),
+        ]
         with patch("metos.dashboard.app.fetch_wis2_station_status", return_value=rows):
-            (line,) = update_wis2_save_status(1)
-        self.assertEqual(
-            line.children,
-            "WIS2 HKNA: observed 2026-12-05T12:00:00+00:00 UTC; "
-            "saved to the database at 2026-12-05T12:05:00+00:00.",
-        )
+            self.assertEqual(update_wis2_save_status(1), "WIS2 saved: 1 station(s).")
         with patch("metos.dashboard.app.fetch_wis2_station_status", side_effect=sqlite3.OperationalError):
             self.assertEqual(update_wis2_save_status(2), "")
 
@@ -315,10 +325,10 @@ class DashboardSourceTests(unittest.TestCase):
             (2, "2026-12-10T11:01:00+00:00", "63740", "HKNA",
              "2026-12-10T09:00:00+00:00", "WIS2 FM-12"),
         ]
-        fetch.side_effect = lambda dismissed: [row for row in rows if row[0] > dismissed]
+        fetch.side_effect = lambda dismissed, since: [row for row in rows if row[0] > dismissed]
         context.triggered_id = "observation-refresh"
         details, style, visible, _, disabled = update_wis2_detection_alert(0, 0, 0, 0)
-        self.assertIn("HKNC", details[1].children[0].children)
+        self.assertEqual(details, "WIS2: 2 recent SYNOP detection(s).")
         self.assertEqual((visible, disabled), (2, False))
         self.assertNotEqual(style.get("display"), "none")
         rows.append((3, "2026-12-10T11:02:00+00:00", "63742", "HKNW",
@@ -326,8 +336,7 @@ class DashboardSourceTests(unittest.TestCase):
         context.triggered_id = "wis2-dismiss-alerts"
         details, _, visible, dismissed, disabled = update_wis2_detection_alert(0, 1, 0, visible)
         self.assertEqual((visible, dismissed, disabled), (3, 2, False))
-        self.assertIn("HKNW", details[1].children[0].children)
-        self.assertEqual(len(details[1].children), 1)
+        self.assertEqual(details, "WIS2: 1 recent SYNOP detection(s).")
 
     @patch("metos.dashboard.app.fetch_wis2_detections")
     @patch("metos.dashboard.app.ctx")
@@ -335,7 +344,8 @@ class DashboardSourceTests(unittest.TestCase):
         context.triggered_id = "observation-refresh"
         fetch.return_value = []
         _, style, _, _, disabled = update_wis2_detection_alert(0, 0, 7, 0)
-        fetch.assert_called_once_with(7)
+        self.assertEqual(fetch.call_args.args, (7,))
+        self.assertIn("since", fetch.call_args.kwargs)
         self.assertEqual(style["display"], "none")
         self.assertTrue(disabled)
         fetch.side_effect = sqlite3.OperationalError("unavailable")
@@ -345,6 +355,22 @@ class DashboardSourceTests(unittest.TestCase):
         self.assertNotEqual(style.get("display"), "none")
         self.assertIs(dismissed, dash.no_update)
         self.assertTrue(disabled)
+
+    def test_recent_detection_query_skips_backlog_before_limiting(self):
+        now = datetime.now(UTC)
+        with sqlite3.connect(self.path) as conn:
+            conn.execute(WIS2_DETECTIONS_TABLE_SQL)
+            conn.executemany(
+                "INSERT INTO wis2_detections VALUES (?, ?, '63740', 'HKNA', ?, 'WIS2 BUFR')",
+                [(i, (now - timedelta(minutes=5)).isoformat(), now.isoformat())
+                 for i in range(1, 61)]
+                + [(61, now.isoformat(), now.isoformat())],
+            )
+        with patch("metos.ingestion.storage.get_connection", side_effect=self.connect):
+            self.assertEqual(
+                [row[0] for row in fetch_wis2_detections(0, since=now - timedelta(minutes=2))],
+                [61],
+            )
 
 
 if __name__ == "__main__":

@@ -253,48 +253,50 @@ def update_auth_modal_heading(mode):
 
 @app.callback(
     Output("wis2-save-status", "children"),
-    Input("observation-refresh", "n_intervals"),
+    Input("wis2-notice-refresh", "n_intervals"),
 )
 def update_wis2_save_status(_interval):
-    """List each observed station once its report is saved; hide errors and empty states."""
+    """Summarize recently saved WIS2 reports."""
     try:
         rows = fetch_wis2_station_status()
     except (sqlite3.Error, psycopg2.Error, OSError):
         app.logger.exception("Failed to load WIS2 station status")
         return ""
-    return [
-        html.Div(
-            f"WIS2 {icao or wmo}: observed {observed} UTC; saved to the database at {saved_at}."
-        )
-        for wmo, icao, observed, saved_at in rows
-    ]
+    cutoff = datetime.now(UTC) - timedelta(minutes=2)
+    recent = [row for row in rows if datetime.fromisoformat(row[3]).astimezone(UTC) > cutoff]
+    return f"WIS2 saved: {len(recent)} station(s)." if recent else ""
 
 
 @app.callback(
     Output("wis2-import-status", "children"),
     Output("db-sync-trigger", "data", allow_duplicate=True),
+    Output("wis2-import-expiry", "disabled"),
+    Output("wis2-import-expiry", "n_intervals"),
     Input("wis2-import-button", "n_clicks"),
+    Input("wis2-import-expiry", "n_intervals"),
     State("db-sync-trigger", "data"),
     prevent_initial_call=True,
 )
-def request_wis2_import(clicks, sync_count):
+def request_wis2_import(clicks, _expiry, sync_count):
+    if ctx.triggered_id == "wis2-import-expiry":
+        return "", dash.no_update, True, dash.no_update
     if not clicks:
-        return dash.no_update, dash.no_update
+        return dash.no_update, dash.no_update, dash.no_update, dash.no_update
     if (
         not has_request_context()
         or server_session.get("role") not in {"technologist", "hydrologist"}
     ):
-        return "Sign in as a technologist or hydrologist to request a WIS2 import.", dash.no_update
+        return "Sign in to request a WIS2 import.", dash.no_update, False, 0
     try:
         started = start_wis2_listener()
     except (OSError, RuntimeError):
         app.logger.exception("Failed to start a WIS2 listener")
-        return "", dash.no_update
+        return "WIS2 listener could not start.", dash.no_update, False, 0
     message = "WIS2 listener started." if started else "A WIS2 listener is already running."
-    message += " New observations appear within 60 seconds, marked pending until saved."
     return (
         message,
         (sync_count or 0) + 1,
+        False, 0,
     )
 
 
@@ -317,7 +319,7 @@ def update_wis2_watchdog(_interval):
     Output("wis2-visible-detection", "data"),
     Output("wis2-dismissed-detection", "data"),
     Output("wis2-dismiss-alerts", "disabled"),
-    Input("observation-refresh", "n_intervals"),
+    Input("wis2-notice-refresh", "n_intervals"),
     Input("wis2-dismiss-alerts", "n_clicks"),
     State("wis2-dismissed-detection", "data"),
     State("wis2-visible-detection", "data"),
@@ -330,7 +332,9 @@ def update_wis2_detection_alert(_interval, _clicks, dismissed, visible):
         dismissed = max(dismissed, visible)
         new_dismissed = dismissed
     try:
-        detections = fetch_wis2_detections(dismissed)
+        detections = fetch_wis2_detections(
+            dismissed, since=datetime.now(UTC) - timedelta(minutes=2),
+        )
     except (sqlite3.Error, psycopg2.Error, OSError):
         app.logger.exception("Failed to load WIS2 detections")
         return (
@@ -340,18 +344,8 @@ def update_wis2_detection_alert(_interval, _clicks, dismissed, visible):
         )
     if not detections:
         return None, {"display": "none"}, 0, new_dismissed, True
-    details = [
-        html.Strong("WIS2 SYNOP detections"),
-        html.Ul([
-            html.Li(
-                f"{icao or wmo} (WMO {wmo}): observed {observed}; "
-                f"detected {detected} · {source}"
-            )
-            for _, detected, wmo, icao, observed, source in detections
-        ]),
-    ]
-    if len(detections) == 50:
-        details.append(html.Div("Showing up to 50 alerts; dismiss these to see any remaining alerts."))
+    count = f"{len(detections)}+" if len(detections) == 50 else str(len(detections))
+    details = f"WIS2: {count} recent SYNOP detection(s)."
     return (
         details,
         {"backgroundColor": "#fef3c7", "border": "1px solid #d97706",
